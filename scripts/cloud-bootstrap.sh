@@ -61,6 +61,9 @@ psql_local() {
 
 if ! docker info >/dev/null 2>&1; then
   say "Starting dockerd"
+  # A snapshot keeps the pid files but not the daemons; a reused PID blocks the start.
+  pgrep -x dockerd >/dev/null \
+    || rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
   (dockerd >/tmp/dockerd.log 2>&1 &)
   for _ in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
 fi

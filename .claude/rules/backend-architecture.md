@@ -5,25 +5,22 @@ paths:
 
 # Backend Architecture (LeadAce API Worker)
 
-Standard for `backend/src/` (the API Worker; `src/mcp/` is a thin pass-through
-to the API — response formatting only, no business logic). Reference
-implementation: `routes/responses.ts` + `services/responses.ts` +
-`domain/{prospect-status,rejection-feedback}.ts`. When in doubt, read those
-before adding an endpoint.
+Standard for `backend/src/`. Read the reference implementation before adding
+an endpoint: `routes/responses.ts`, `services/responses.ts`,
+`domain/{prospect-status,rejection-feedback}.ts`. The hosted agent (tools,
+chat, model calls, jobs, the learning loop) has its own standard:
+`.claude/rules/agent-architecture.md`.
 
 ## Layers
 
 ```
 routes/    HTTP adapter: bind URL → service, validate input, map result to HTTP
-services/  Orchestration + DB I/O + external APIs
-  loop/      The learning loop's I/O: observe (records → evidence), policy (the current policy as acts and views read it), change (the policy's only writer: every change lands with its `policy_changes` log row, a new frame with the 'frame' row the loop measures from; the log's reads live beside it), propose (the LLM steps: the frame review on a day the frame signal is open, then evaluate, then the answering review of each answer the person rewrote, into the answering_replies document), proposals (what Ace hands the person to decide: a loosening, a widened Target or a new frame, one at a time, held a day, then applied through change as written; a means the person sets up, applied once its playbook is approved), learn (a tick: apply due proposals → observe → decide → claim → apply)
-  pipeline/  Hosted-agent stages (discover / enrich / draft / journal / strategy-draft): LLM calls + existing services
-  chat/      Hosted chat agent: thread store, system prompt, the OpenAI function-calling loop
+services/  Orchestration, DB I/O, external APIs (loop/, pipeline/, chat/: the hosted agent)
 domain/    Branded types, state machines, pure rules. No I/O.
-  loop/      The learning loop's rules by layer: frame (outer: vitals and the frame signal), options (middle), allocation (inner), decide (outer → middle → inner, pure); reaction (the reward), config, bandit math, change (the policy-change log's rows), proposal (what a proposal may change and how it lands)
-db/        drizzle schema (single source of truth). No repository layer.
-tools/     The agent tool surface shared by the MCP worker and the chat agent; each tool calls the API through an injected callApi
-jobs/      Cloudflare Workflow entrypoint + stage runners: puts pipeline stages into steps
+db/        drizzle schema, the single source of truth. No repository layer.
+tools/     The agent tool surface shared by the MCP worker and the chat agent
+jobs/      Cloudflare Workflow entrypoint and stage runners
+mcp/       Thin pass-through to the API: response formatting only
 ```
 
 | Layer | May import | Must not import |
@@ -35,105 +32,165 @@ jobs/      Cloudflare Workflow entrypoint + stage runners: puts pipeline stages 
 | `tools/` | `domain/`, schema enums/types, zod, MCP SDK types, `mcp/version`, `services/` **types only** | `services/` runtime (tools reach the API only through `ToolCtx.callApi`), `db/`, `routes/` |
 | `jobs/` | `services/`, `db/connection`, `db/rls`, `domain/`, `api/types` (types only), `cloudflare:workers` / `cloudflare:workflows` | `routes/`, `api/*` runtime, `hono` |
 
-Hosted-agent specifics:
-- A stage in `services/pipeline/` (and the loop's LLM step, `services/loop/propose.ts`) is a service: `(db, tenantId, env, projectId, …)` → `ServiceResult`. It never knows whether a Workflow step or a chat turn invoked it. Every LLM call goes through `services/llm` by op name with a zod schema as the response constraint (`callLlmJson` / `callLlmPagesJson`; `callLlmToolLoop` for a goal the model pursues with tools, where the schema is its final answer); the op's model, tier, timeout and token budget live in `services/llm/routes.ts`, never at the call site. A stage that reads pages treats an empty `retrievedUrls` as "nothing was read". The one exception is search grounding, which answers text: `callLlmGroundedText` returns it, and `callLlmFollowUpJson` continues from that search with the schema.
-- `jobs/` wraps stages in `step.do` — all side effects inside a step, step results serializable, one step per prospect where sends happen (`step.sleep` spaces them). The job path has no request transaction: a DB-only step body runs inside `tenantTx` (= `withTenantConnection`), and a pipeline stage that interleaves model calls with writes wraps each mutating service call in `runWithRls` on its own — one call, one transaction, RLS on — never the model call. `strategy-draft.ts` is request-served and must not (its caller's transaction is already open).
-- Workflows reruns any step from its start (engine restart, timeout) and may not stop the old run first, so every step must be safe to rerun: a rerun redoes at most one unit — one paid call or one prospect. A stage declares its units through `Checkpoint` (`services/pipeline/context.ts`); `jobs/` makes each one a step. Make each write idempotent through a DB guard, never by turning retries off: an outreach row a job writes (send reservation, skip, draft) is claimed with `claimForJob` in the same transaction as the write, and a rerun reports the row found by `lastTouchSince`; other writes rely on their own guard (`batchRegister`'s dedup, `sendDraft`'s status-conditioned update). A step result holds ids, counts, decisions and paid model output — never a copy of a record (document, settings, prospect): results are capped at 1 MiB and replayed as they were, so the step that needs a record reads it. Code between steps reruns on every replay, so progress writes go inside the step.
-- `Variables.caller` is `'browser' | 'agent'`: an MCP token or the chat's in-process dispatch (marked with the per-isolate token in `api/internal-dispatch.ts`, which no outside client can present) is an agent and only ever loses privileges (approved playbooks only, workspace identity refused). `Variables.origin` (`ui | mcp | chat`) is the jobs ledger's `started_by`, and also gates the guarded project settings (`domain/project-settings.ts`): the chat sets them behind its approval card, MCP and unattended runs are refused.
-- Chat turns run in `api/thread-runner.ts`, one Durable Object per thread: it takes a turn whenever the thread holds something unanswered (`hasUnanswered`) or an approval comes in, one at a time, and streams it to the thread's viewers over a WebSocket. Its routes (message / confirm / stop / live) run outside `rlsMiddleware` so a message commits before the runner is woken; the agent's tool calls re-enter the app via the injected dispatch and go through the normal auth + RLS stack.
-
 Enforced by review (no lint rule yet).
 
-- **Routes** (5–15 lines each): validate every input with
-  `zValidator('param'|'query'|'json', schema)` — schemas come from the service
-  or `domain/ids`, never inline zod; pull `c.get('db'|'tenantId'|'userId')`;
-  map `ServiceResult` via `respondWithError(c, result)` / `c.json(value, status)`.
-  No business logic, no direct `c.req.param/query/json()`.
-- **Services**: shape is `(db, tenantId, param, query, body)` in that order,
-  omitting unused; `db` is always a parameter. Own the Zod schemas for their
-  inputs and re-export them for the route (`z.infer` = the input type; the
-  exported return type = the HTTP response shape). Return `ServiceResult<T>`;
-  throw only for programming/infrastructure errors. No HTTP awareness.
-- **Domain** is the spec in types: branded IDs (`domain/ids.ts`),
-  discriminated unions for state combinations, exhaustive state machines for
-  status columns (`prospect-status.ts` is the model), schema+rule co-location
-  (`rejection-feedback.ts`). Pure helpers take clock/randomness as arguments.
-  Move logic here when: a `switch` on status grows past two branches, a
-  parser of `unknown` lives in a service, two callers must check an optional
-  field the same way, or a rule is duplicated across services. Don't add a
-  module for a one-off helper with a single call site.
+- **Routes** (5–15 lines each): every input goes through
+  `zValidator('param'|'query'|'json', schema)`, with schemas from the service
+  or `domain/ids`; then `c.get('db'|'tenantId'|'userId')`, and the result is
+  mapped with `respondWithError(c, result)` / `c.json(value, status)`. No
+  business logic, no direct `c.req.param/query/json()`.
+- **Services**: `db` comes first (a `TenantRun` where the service spans
+  transactions), `tenantId` next. Everything else a service depends on
+  (`edition`, `origin`, `caller`, `userId`) is a parameter too: a service
+  reads nothing from a request object and knows nothing of HTTP. It owns the
+  Zod schemas of its inputs and re-exports them for the route, returns
+  `ServiceResult<T>` (the exported type is the HTTP response shape), and
+  throws only for programming or infrastructure errors.
+- **Domain** is the spec in types: branded IDs, discriminated unions for
+  state combinations, exhaustive state machines for status columns
+  (`prospect-status.ts`), schema and rule together (`rejection-feedback.ts`).
+  Pure helpers take clock and randomness as arguments. Move logic here when a
+  `switch` on status passes two branches, a parser of `unknown` lives in a
+  service, two callers check an optional field the same way, or a rule is
+  duplicated across services. No module for a helper with one call site.
+- `auth/` predates the layering; new service code goes under `services/`.
 
 ## Multi-tenancy and DB access
 
-- Auth middleware resolves `userId → tenantId` (runs as `postgres`, bypasses
-  RLS) and puts `tenantId` on context. RLS middleware wraps the rest of the
-  request in a transaction with `SET LOCAL ROLE app_rls` + tenant pinned via
-  `set_config`.
-- `auth.users` triggers create and delete the tenant with the account
-  (`create_tenant_for_new_user` / `delete_tenant_of_deleted_user`). The
-  middleware never creates one; account deletion deletes the `auth.users`
-  row, not the tenant.
-- Route handlers always use `c.get('db')` (the RLS-wrapped transaction). Raw
-  `createDb()` is only for callers with no logged-in user where bypassing RLS
-  is intentional: auth middleware, Stripe webhook, public token-authenticated
-  routes (unsubscribe, inquiry) — there the URL token IS the auth.
-- **Never call `db.transaction(...)` inside a request-served service** — the
-  request is already one transaction, and postgres-js turns nested
-  transactions into SAVEPOINTs, breaking outer-rollback semantics. The one
-  sanctioned form is `runWithRls` (`db/rls.ts`) on a raw connection; a caller
-  that outlives its request — the thread runner, the job path — takes that
-  connection per call and closes it (`withTenantConnection`), never holding
-  the request's across a model or tool call. An email send commits its
+- Auth middleware resolves `userId → tenantId` as `postgres` (no RLS). RLS
+  middleware wraps the rest of the request in a transaction with
+  `SET LOCAL ROLE app_rls` and the tenant pinned. `auth.users` triggers create
+  and delete the tenant with the account: the middleware never creates one,
+  and account deletion deletes the `auth.users` row.
+- Route handlers use `c.get('db')`. Raw `createDb()` is only for callers with
+  no logged-in user: auth middleware, Stripe webhook, token routes
+  (unsubscribe, inquiry). There the URL token or the signature IS the auth,
+  and every write keys by the row or the tenant it resolved.
+- RLS is the backstop, not the filter. On the request path, the read that
+  proves ownership filters on the tenant or goes through `resolveProject`;
+  a write after it may key by the id that read returned. A connection that
+  serves every tenant with no such proof (cron, a Workflow step, `waitUntil`,
+  `withDb`) puts the tenant predicate on every statement (`services/jobs.ts`).
+- What an agent may not do (`caller`, `origin`) is refused inside the
+  service, so every client that reaches the API meets it. A check that lives
+  only in a tool's `surface` is not enough; one only in a route holds only
+  where that route is the single way in (the chat's confirm).
+- Secrets and recipients stay out of logs. A query that passes the
+  encryption key or a plaintext secret goes through `secretQuery`
+  (`db/errors.ts`): a failed query otherwise logs its parameters. A log line
+  on a send path carries ids only, no recipient address and no message body.
+- **Never call `db.transaction(...)` inside a request-served service**: the
+  request is already one transaction, and postgres-js turns a nested one into
+  a SAVEPOINT. The sanctioned form is `runWithRls` (`db/rls.ts`) on a raw
+  connection. A caller that outlives its request (the thread runner, the job
+  path) takes a connection per call and closes it (`withTenantConnection`),
+  never holding one across a model or tool call. An email send commits its
   `pre_send` reservation before the provider call, so `sendAndRecord` /
-  `sendDraft` take a `TenantRun` (one such transaction per call) and their
-  routes sit outside `rlsMiddleware`.
-- Prospect registration requires ≥1 contact channel (email, contactFormUrl,
-  or snsAccounts) — enforced in the service layer. The one exception is the
-  hosted discovery: it registers every candidate it judged, contact or not;
-  `projectTargetExpr` keeps those out of the project's targets. What it judges
-  again is decided by page, not organization: `discovery_evidence` keeps the
-  pages each judgment read.
-- Raw `db.execute` bypasses drizzle's mappers: over the pooler
-  (`prepare: false`) numbers and timestamps can come back as strings. Use the
-  typed builder; for SQL it cannot express, convert at the boundary
-  (`Number()`, `new Date()`) and type the row honestly (`string | Date`).
+  `sendDraft` take a `TenantRun` and their routes sit outside `rlsMiddleware`.
+- A query or a count of a project's targets goes through
+  `projectTargetExpr`: the hosted discovery registers every candidate it
+  judged, and that predicate keeps out the ones the project does not work on
+  (not qualified, or no contact channel).
+- Raw `db.execute` bypasses drizzle's mappers: over the pooler numbers and
+  timestamps can come back as strings. Use the typed builder; for SQL it
+  cannot express, convert at the boundary and type the row honestly
+  (`string | Date`).
 
 ## Validation and IDs
 
-- Strict everywhere — no "lenient query" tier. Malformed query strings are
-  400 like bodies. "Default when absent, 400 when malformed" =
-  `z.coerce.number().int().min(1).max(500).default(100)`. Routes import
-  `zValidator` from `api/zvalidator` (normalizes failures to `{error, detail}`).
+- Strict everywhere: a malformed query string is a 400 like a body. "Default
+  when absent, 400 when malformed" is
+  `z.coerce.number().int().min(1).max(500).default(100)`. A partial-update
+  body is `.strict()`: an unknown key is a 400, not a silent no-op. Zod is
+  v4: top-level `z.email()` / `z.url()` / `z.uuid()`.
 - String-shaped opaque IDs are branded (`TenantId`, `ProjectId`, `ShortId` in
-  `domain/ids.ts`); construction goes through the id schema or `as<Id>()` at
-  boundaries. Number-shaped row PKs are deliberately NOT branded (ceremony
-  outweighed payoff; composite `(entity_id, tenant_id)` FKs + RLS already
-  enforce cross-tenant safety) — but input validation stays strict positive-int.
-- Every project-scoped endpoint accepts a project name OR id: external input
-  parses to `ProjectRef`; the service's first step is
-  `resolveProject(db, tenantId, ref)` which returns `ServiceResult<ProjectId>`
-  and doubles as the existence guard. The brand direction (every `ProjectId`
-  is a valid `ProjectRef`, never the reverse) makes "forgot to resolve" a
-  compile error.
-- DB reads return unbranded columns; re-assert with `as<Id>()` only when the
-  value escapes the function as an identifier. Writes need no conversion.
+  `domain/ids.ts`), built through the id schema or `as<Id>()` at a boundary;
+  a DB read re-asserts the brand only when the value leaves the function as
+  an identifier. Number-shaped row PKs are deliberately not branded
+  (composite `(entity_id, tenant_id)` FKs and RLS already keep tenants
+  apart), but their input validation stays strict positive-int.
+- A project-scoped endpoint accepts a project name or id: input parses to
+  `ProjectRef`, and the service's first step is
+  `resolveProject(db, tenantId, ref)`, which doubles as the existence guard.
+  A `ProjectId` is a valid `ProjectRef`, never the reverse, so forgetting to
+  resolve is a compile error.
 
 ## Service results
 
-```ts
-type ServiceResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; code: ServiceErrorCode; error: string; detail?: unknown; extra?: Record<string, unknown> }
-```
+`ServiceResult<T>` is `{ ok: true, value }` or
+`{ ok: false, code, error, detail?, extra? }`, built with `ok()` / `err()`
+(`services/result.ts`) and mapped to HTTP only in `api/respond.ts`:
+`INVALID_INPUT` 400, `FORBIDDEN` 403 (quota, policy), `NOT_FOUND` 404,
+`CONFLICT` 409 (state mismatch on write), `PRECONDITION_FAILED` 412 (Gmail
+not connected), `UNPROCESSABLE` 422 (semantically invalid: DNC, missing
+channel), `INTERNAL_ERROR` 500, `BAD_GATEWAY` 502 (upstream rejected after we
+reached it). A guard-only service returns `ServiceResult<undefined>`, so
+callers write `if (!guard.ok) return guard`.
 
-Codes → HTTP (mapped only in `api/respond.ts`): `INVALID_INPUT` 400,
-`FORBIDDEN` 403 (quota/policy), `NOT_FOUND` 404, `CONFLICT` 409 (state
-mismatch on write), `PRECONDITION_FAILED` 412 (e.g. Gmail not connected),
-`UNPROCESSABLE` 422 (semantically invalid: DNC, missing channel),
-`INTERNAL_ERROR` 500 (downstream failure), `BAD_GATEWAY` 502 (upstream
-rejected after we reached it). Construct with `ok()` / `err()` from
-`services/result.ts`. Guard-only services return
-`ServiceResult<undefined>` so callers can `if (!guard.ok) return guard`.
+## State, effects and money
+
+Two requests, a retry and a rerun step can all reach the same row at once.
+These rules keep a state from breaking and an effect from happening twice.
+
+### Check and write together
+
+"If it is still X, write Y" is one statement, or happens under one lock. A
+read followed by a write by id lets another request change the row in between.
+
+- A status change is one `UPDATE … WHERE` the expected current status; zero
+  rows back is CONFLICT or NOT_FOUND (`sendDraft`). The same conditional
+  write picks the one winner among concurrent callers (`claimScheduleRun`).
+- A cap checked by count-then-insert locks first: `FOR UPDATE` on the parent
+  (`createSchedule`) or the tenant's advisory lock (`services/plan-limits.ts`).
+- A read-modify-write reads with `SELECT … FOR UPDATE` in the caller's
+  transaction (`markProspectContacted`). A partial update needs no read: set
+  only the columns the caller sent (conditional spread, `updateSchedule`).
+  When the write is an upsert, that spread is `onConflictDoUpdate.set` and
+  the insert takes `patch ?? defaults`.
+- Paths that lock both write `project_prospects` before `prospects`: one
+  order, no deadlock.
+- A batch delete repeats every guard inside the DELETE's WHERE and reports
+  the rows that lost as skipped (`deleteProspects`).
+- An invariant across fields that two concurrent partial updates could break
+  is a DB CHECK (`chk_policy_changes_*`); the service's own check only words
+  the error.
+
+### An outside effect is claimed first, settled after
+
+A send, a charge, any call that cannot be taken back runs in three steps:
+commit a claim, call out, settle conditioned on that claim (`sendAndRecord`:
+`reserveEmailSend`, then `deliverEmail`). A crash between steps leaves the
+claim, so a retry finds it and does not act twice.
+
+- An idempotent insert is `onConflictDoNothing` / `onConflictDoUpdate` on a
+  unique key, branching on the returned row. Nothing catches a unique
+  violation inside the request's transaction: Postgres has already aborted it.
+- Work that must follow the request's commit goes through `afterCommit`
+  (`api/middleware/rls.ts`), not a bare `waitUntil`, which also runs when the
+  transaction rolls back.
+- Best-effort work after the main action (a notification, a stat) is wrapped
+  in try/catch with a log and never fails that action.
+- An outside service that answered with an error maps to BAD_GATEWAY. Its
+  payload is read with checks (`typeof`, `Array.isArray`), never a bare `as`.
+
+### One effect, one gate
+
+Every path that turns a row into a send runs the same guards: compliance,
+do-not-contact, target, quota, mailbox cap, country, content, deliverability.
+A path that skips one sends what the others refuse.
+
+- Refusals that cost nothing run before a guard that costs money; the paid
+  address check is the last guard before the reservation.
+- What spends quota is the shared predicate (`livePreSend`,
+  `services/plan-limits.ts`), never a new condition written beside it.
+
+### Money
+
+Amounts are integer cents. Every ledger write lives in `services/credits.ts`.
+An entry is inserted through `creditLedgerEntry` with its unique reference, in
+the transaction of the row that causes it: the reference makes a retry land
+once, the shared transaction keeps a charge and its cause from parting. A
+refund removes the entry under the tenant's lock (`refundContacted`).
 
 ## Measurement
 
@@ -142,81 +199,47 @@ the arm the ordering prefers is then compared against its own leftovers, and no
 amount of data exposes the bias (#478). Measure such an axis on the lever's
 random exploration slots only, or do not compute the metric at all.
 
-## Value builders
-
-Extract a pure insert-values builder at 3+ construction sites. Single-service
-→ private in that service; cross-service → `domain/<entity>.ts` (domain is
-cycle-free). Builders own column shape only; `.onConflict*` stays at the
-call site.
-
 ## DB schema changes
 
-`backend/src/db/schema.ts` is the single source of truth — never write
-migration SQL by hand:
+Migrations are generated from `backend/src/db/schema.ts`
+(`npm run db:generate`, then `npm run db:migrate`), and `schema.ts` and
+`drizzle/` are committed together.
 
-```bash
-cd backend && npm run db:generate   # after editing schema.ts
-npm run db:migrate                  # apply locally; commit schema.ts + drizzle/ together
-```
-
-- **Never edit a migration SQL file after it has been applied anywhere**
-  (local, staging, or prod) — generate a new migration instead. Edited files
-  drift from actual DB state and break the drizzle hash ledger; recovery is
-  manual SQL surgery on prod.
-- The one exception to hand-written SQL: if `db:generate` crashes on a table
-  rename, run `npm run db:generate -- --custom`, write the `RENAME` SQL, fix
-  the snapshot JSON by hand, then confirm `db:generate` shows no diff
-  (precedent: 0062).
-- When a migration adds a tenant-scoped table, append
-  `GRANT SELECT, INSERT, UPDATE, DELETE ON <table> TO app_rls;` to the
-  generated SQL. The `ALTER DEFAULT PRIVILEGES` from `0001_rls_policies.sql`
-  only covers objects created by the role that ran it; the idempotent grant
-  is the belt-and-braces.
-- Production migrations run in `deploy.yml` on `main` push, over the Session
-  Pooler (port 5432) — the Transaction Pooler (6543) breaks DDL like
-  `CREATE ROLE`.
-
-## TypeScript specifics
-
-- Run `cd backend && npm run typecheck` before committing.
-- Zod is v4: use top-level `z.email()` / `z.url()` / `z.uuid()`;
-  `z.string().email()` is deprecated.
-- Partial-update upsert endpoints (`PUT /xxx`): don't pre-load the row and
-  merge — that's racy under concurrent PUTs. Set INSERT values from
-  `patch ?? DEFAULTS` and `onConflictDoUpdate.set` to only the columns the
-  caller provided (conditional spread). Canonical:
-  `api/routes/project-settings.ts`.
+- A nullable column says what NULL means. Timestamps carry a time zone;
+  jsonb carries `$type`. A new enum is one `as const` list, its type, and
+  `pgEnum` built from that list; a list the domain also reads lives in
+  `domain/`.
+- A tenant-scoped table has `tenant_id NOT NULL` referencing tenants with
+  ON DELETE CASCADE, and composite `(id, tenant_id)` foreign keys to its
+  tenant-scoped parents. Its migration appends by hand
+  `ENABLE ROW LEVEL SECURITY`, `CREATE POLICY tenant_isolation` and
+  `GRANT SELECT, INSERT, UPDATE, DELETE ON <table> TO app_rls`
+  (`drizzle/0126_answers.sql`): drizzle generates none of them.
+- Hand-written SQL is those lines, a data fix the schema change needs, and a
+  table rename `db:generate` crashes on (`db:generate -- --custom`, write the
+  `RENAME`, fix the snapshot JSON, confirm `db:generate` shows no diff;
+  precedent: 0062). Nothing else.
+- **Never edit a migration file after it has been applied anywhere** (local
+  included): generate a new one. An edited file drifts from the DB and breaks
+  the drizzle hash ledger; recovery is manual SQL on prod.
 
 ## Testing
 
-Vitest, node environment, co-located `src/**/<name>.test.ts`, explicit
-imports from `vitest` (no globals). Run `npm test`.
+Vitest, co-located `src/**/<name>.test.ts`. What is tested is set in
+`CLAUDE.md` § Testing; a unit test earns its place where a mistake has real
+consequences (mis-send, quota bypass, dedup miss, wrong status, billing error,
+token forgery), security predicates included. Each suite stays small:
+representative, boundary, a failure case or two.
 
-Test ONLY pure business logic that types cannot express and where getting it
-wrong has real consequences (mis-send, quota bypass, dedup miss, wrong
-status, billing error, token forgery): state transitions, arithmetic/date
-math, ordering/tie-breaks, parsing, dedup/normalization,
-threshold/eligibility decisions, security predicates. Each suite stays small:
-representative + boundary + a failure case or two.
-
-Do NOT test: routes (zValidator + types cover them), drizzle queries, service
-orchestration, DB I/O via mocks (fragile — the `e2e/regression-*.sh` curl
-harness covers DB-level behavior), trivial passthroughs, LLM-prompt string
-assembly.
-
-What a model decides is outside both suites. A change that shifts an LLM
-stage's decisions (evaluate, a pipeline stage) is run against the real model
-on a seeded local project before merge.
-
-When genuine logic is trapped in a DB-coupled service function, extract the
-pure core — to `domain/` when its types live there, otherwise as an exported
-pure helper in the same service file (e.g. `selectOutreachQuota` in
-`services/plan-limits.ts`) — and test that. The SQL stays in the service and
-feeds plain values in.
-
-## auth/
-
-Predates the layering: `verify-jwt.ts` / `unsubscribe-token.ts` are pure
-token parsing (effectively domain); `google.ts` does DB I/O (service-tier in
-disguise). Kept together for the OAuth/JWT bundle; importable from services.
-New service code goes under `services/`.
+- Not tested either: service orchestration, trivial passthroughs, prompt
+  assembly. No `vi.mock`: a test that needs one is testing I/O.
+- Logic trapped in a DB-coupled service function: extract the pure core, to
+  `domain/` when its types live there, otherwise as an exported helper in the
+  same file (`selectOutreachQuota` in `services/plan-limits.ts`), and test
+  that.
+- A fix to pure logic, or to what the API or the database does, comes with a
+  check that fails before the fix: a unit test or an `e2e/regression-*.sh`
+  case.
+- What a model decides is outside both suites: a change that shifts an LLM
+  stage's decisions is run against the real model on a seeded local project
+  before merge.

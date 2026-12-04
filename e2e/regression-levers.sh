@@ -528,7 +528,8 @@ assert_eq "target>cap lever config refused" "$(echo "$BADCFG" | jq -r '.error //
 # Reactions count when they arrive (#906). A seventh project: a send that drew a
 # reply counts as one whole trial at once, a silent send by the share of replies
 # that would have arrived by its age (2 days → ≈0.762), a bounced send not at
-# all, and a no is a trial with no reward.
+# all, and a no that is not an opt-out is a whole trial earning the
+# negative-reply weight (0.2).
 step "arrival: seventh project + variant a1 with fresh sends"
 CREATE7="$(api POST /api/projects "$(jq -nc --arg n "$PROJECT_NAME arrival" '{name:$n}')")"
 PROJECT_ID7="$(echo "$CREATE7" | jq -r '.id // ""')"
@@ -553,8 +554,8 @@ psql_local "INSERT INTO responses (tenant_id, outreach_log_id, channel, content,
 TA="$(api POST "/api/projects/$PROJECT_ID7/run-lever-tick")"
 assert_eq "arrival: 3 reacted sends + 10 silent at 2 days ≈ 10.62 trials, the bounce left out" \
   "$(echo "$TA" | jq -r '.samples[] | select(.variantId=="a1") | .total | . > 10.5 and . < 10.7')" "true"
-assert_eq "arrival: both fresh positives already count" \
-  "$(echo "$TA" | jq -r '.samples[] | select(.variantId=="a1") | .rewardSum')" "2"
+assert_eq "arrival: both fresh positives and the no already count" \
+  "$(echo "$TA" | jq -r '.samples[] | select(.variantId=="a1") | .rewardSum')" "2.2"
 assert_eq "arrival: the replied sends, the no included" \
   "$(echo "$TA" | jq -r '.samples[] | select(.variantId=="a1") | .responses')" "3"
 LSA="$(api GET "/api/projects/$PROJECT_ID7/lever-state")"

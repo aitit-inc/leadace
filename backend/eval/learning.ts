@@ -1,9 +1,9 @@
 // Criterion H — learning velocity — read out of production's own record.
 //
 // The targeting bandit learns from rewardSum, which by default weights a
-// negative reply at zero (domain/loop/reaction.ts), so a segment that answers "no,
-// because X" scores the same as one that never answers. This counts every
-// signal a send came back with, weighted or not.
+// negative reply at 0.2 and an opt-out at zero (domain/loop/reaction.ts), so a
+// segment that opts out scores the same as one that never answers. This counts
+// every signal a send came back with, weighted or not.
 //
 // Read-only, one tenant: the contract a reader needs before pointing this at
 // production.

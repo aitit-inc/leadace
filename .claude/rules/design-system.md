@@ -42,7 +42,8 @@ words, readable sizes, outcomes said as a sentence before the numbers.
   inputs, tables and dividers; shadows only for floating layers (menus,
   dialogs).
 - Type: `font-sans` (Figtree) for UI and body. `font-display` (Bricolage
-  Grotesque) only for page titles, headline sentences and big numbers.
+  Grotesque) only for titles (page, section, card), headline sentences and
+  big numbers.
   `font-mono` only for literal machine values (IDs, code, header values) — not
   for numbers, emails or labels.
 - Size floor: body copy `text-sm` (14px); `text-xs` (13px) for meta only
@@ -87,7 +88,8 @@ Defined with `@utility` in `app.css`: `btn` with `btn-primary`,
 `btn-sm` for dense rows. `card`; `field` for inputs, selects and textareas
 (`aria-invalid="true"` draws the error border); `chip` for badges. Layout
 and spacing come from utilities; to restyle a primitive, change it in
-`app.css`, not inline.
+`app.css`, not inline. Every control has a label. A whole-page settings form
+saves through `SaveBar`; an edit of one item saves inline.
 
 ## LP
 

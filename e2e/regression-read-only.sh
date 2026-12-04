@@ -23,6 +23,7 @@
 #
 # Usage:
 #   ./e2e/regression-read-only.sh
+#   SKIP_CLEANUP=1 ./e2e/regression-read-only.sh
 #
 # Exit status:
 #   0 — all assertions passed
@@ -34,6 +35,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 API_URL="${API_URL:-http://localhost:8787}"
 MCP_URL="${MCP_URL:-http://localhost:8788}"
+SKIP_CLEANUP="${SKIP_CLEANUP:-0}"
 
 PASS=0
 FAIL=0
@@ -89,13 +91,17 @@ PROJECT_ID=""
 FAMILY_ID=""
 cleanup_and_exit() {
   local rc=$?
+  rm -f "$BODY_FILE"
+  if [[ "$SKIP_CLEANUP" == "1" ]]; then
+    echo "" >&2; echo "SKIP_CLEANUP=1 — leaving project_id=${PROJECT_ID:-<none>} session=${FAMILY_ID:-<none>} as-is." >&2
+    exit "$rc"
+  fi
   if [[ -n "$PROJECT_ID" ]]; then
     curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN_UI" "$API_URL/api/projects/$PROJECT_ID" || true
   fi
   if [[ -n "$FAMILY_ID" ]]; then
     curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $TOKEN_UI" "$MCP_URL/sessions/$FAMILY_ID" || true
   fi
-  rm -f "$BODY_FILE"
   exit "$rc"
 }
 trap cleanup_and_exit EXIT

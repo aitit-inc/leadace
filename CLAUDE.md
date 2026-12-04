@@ -9,15 +9,16 @@ LeadAce — an autonomous sales automation Claude Code plugin by SurpassOne Inc.
 plugin/                          # Claude Code plugin (skills/, scripts/, references/, .mcp.json)
 backend/                         # API Worker + MCP Worker (Cloudflare)
 frontend/                        # SvelteKit web app (Cloudflare Worker + static assets)
-docs/                            # Project-wide design docs, runbooks, task tracking
+docs/                            # Strategy docs, runbooks, compliance records
 ```
 
 Area standards live in `.claude/rules/` and auto-load when you touch matching
-files: `backend-architecture.md` (backend/), `frontend-architecture.md`
-(frontend/), `design-system.md` (frontend/, landing/), `plugin-development.md`
-(plugin/, backend/seed-content/), `release.md` (plugin.json), `send-gate.md`
-(what decides who gets an email and its words). Starting work in an area before touching its
-files? Read its rule first.
+files: `backend-architecture.md` (backend/), `agent-architecture.md` (tools,
+chat, model calls, jobs, the loop), `frontend-architecture.md` (frontend/),
+`design-system.md` (frontend/, landing/), `plugin-development.md`
+(plugin/, backend/seed-content/), `release.md` (plugin.json, tools,
+migrations), `send-gate.md` (what decides who gets an email and its words).
+Starting work in an area before touching its files? Read its rule first.
 
 ## Commands
 
@@ -29,11 +30,10 @@ cd frontend && npm run check     # required before committing frontend
 ```
 
 The three check commands are the pre-release checklist. Local E2E harness:
-`e2e/` (see `e2e/README.md`; prerequisites in `.claude/skills/local-e2e/SKILL.md`).
-Screens that need a particular account state — sign-in, a first chat, an
-approval card, plans, account deletion, a recipient's `/q` page — are seeded
-and opened, screenshotted or recorded by `cd frontend && npm run ui`, which lists the
-scenarios (e2e/README.md → UI scenarios).
+`e2e/README.md` (prerequisites: skill `local-e2e`). A screen that needs a
+particular account state (an approval card, a recipient's `/q` page) is
+seeded and opened, screenshotted or recorded by `cd frontend && npm run ui`,
+which lists the scenarios (e2e/README.md → UI scenarios).
 
 ## Product Principles
 
@@ -44,28 +44,25 @@ scenarios (e2e/README.md → UI scenarios).
 - Plans differentiate on throughput only (identities, outreach volume,
   projects, chat messages); insights computed from a tenant's own data are
   never plan-gated.
-  Quota semantics that are easy to get wrong: the unit is a prospect, not a
-  send — a prospect counts once, when its first outbound is `sent` (a
-  `pre_send` reservation counts: email until resolved, form/SNS while fresh;
-  failures and follow-ups don't); prospects the hosted discovery registers
-  count separately against the found
-  allowance at registration (`prospects.origin`); Free's window is the
-  tenant lifetime, a paid plan's is the Stripe period from
-  `current_period_start`; past an allowance a paid plan debits prepaid credits
-  ($0.40 per contacted prospect, $0.60 per found one, $0.20 per chat message,
-  `credit_ledger`) instead
-  of refusing, while the balance pays for the unit in full — it never goes
-  negative; auto top-up refills it right after the debit that crosses the
-  threshold. Enforcement: `backend/src/services/plan-limits.ts`, debits and
-  top-ups in `backend/src/services/credits.ts`.
+  The quota unit is a prospect, not a send: it counts once, when its first
+  outbound is `sent` or reserved (`pre_send`); failures and follow-ups don't
+  count, and a prospect the hosted discovery registers counts separately,
+  against the found allowance, at registration. Free's window is the tenant
+  lifetime, a paid plan's the Stripe period. Past an allowance a paid plan
+  debits prepaid credits instead of refusing, while the balance pays for the
+  unit in full: it never goes negative. Enforcement:
+  `backend/src/services/plan-limits.ts`; prices, debits and top-ups:
+  `backend/src/domain/credits.ts`, `services/credits.ts`.
 - Billing has one main path: Stripe is the source of truth for subscriptions
   and the DB mirrors it, re-read on every event. Fix billing at that path,
   never with a special case for a symptom — a bug here costs money and the
   person's trust at once.
 - Self-host: code is open source; a self-hosted install resolves every tenant
   to the unlimited tier and runs no Stripe ([docs/self-host.md](docs/self-host.md)).
-- Multi-tenancy: every tenant-scoped table carries `tenant_id`, every query
-  filters on it, and RLS enforces it at the DB level.
+- Multi-tenancy: every tenant-scoped table carries `tenant_id` and RLS
+  enforces it at the DB level. The read that proves ownership filters on the
+  tenant; where nothing proves it (cron, a job step), every statement does
+  (backend rule § Multi-tenancy and DB access).
 - Compliance: `gmail.readonly` is a Google Restricted scope — the CASA AL1
   assessment must be renewed annually or reply-reading breaks. Runbook:
   [docs/casa.md](docs/casa.md). Do not add `gmail.modify` or `gmail.compose`.
@@ -167,8 +164,13 @@ Changes reach `develop` (default branch) by pull request; merging it to
 procedure and version bump rules: [.claude/rules/release.md](.claude/rules/release.md).
 
 Shipping also mirrors an allowlisted subset to the public repo
-`aitit-inc/leadace` — the code trees, `.claude/`, the root docs and
-`docs/self-host.md`, so what goes there is public. The rest of `docs/` and the
-deploy/release workflows stay private; the allowlist in
+`aitit-inc/leadace` (the code trees, `.claude/`, the root docs,
+`docs/self-host.md`); the allowlist in
 [.github/sync/build-public-tree.sh](.github/sync/build-public-tree.sh) is the
-authority.
+authority. CI builds the mirror on every PR, but its secret scan runs only
+after the merge to `main`, so the PR is the last look: no private identifier
+in those paths (a hosted project ref, an account id, a private repository's
+name, anything about a customer or a recipient), and content only the hosted
+service needs sits between the markers that script strips. The marker's name
+appears in a mirrored file only as a marker: any other line that carries it
+fails the build or is cut from the mirror without a word.

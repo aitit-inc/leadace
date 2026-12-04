@@ -183,7 +183,10 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
     await stage('draft', `New prospects ${reached} of ${daily.target}${short ? ` (short: ${short})` : ''}. ${daily.spent ?? detail}`.trim())
   }
 
-  const mailboxLeft = before.mailboxRemaining - followUpsOut - reached
+  // Sends spend the mailboxes, and a refusal or another project may have too: read afresh.
+  // Drafts spend none, so theirs stays the day's allowance less what the cycle wrote.
+  const after = await reachableSnapshot(ctx, 'reachable:recycle')
+  const mailboxLeft = after.sends ? after.mailboxRemaining : before.mailboxRemaining - followUpsOut - reached
   if (mailboxLeft > 0) {
     const reapproached = await draftStage(ctx, { kind: 'draft', count: mailboxLeft }, 'draft:recycle', 'recycle')
     if (tried(reapproached) > 0 || reapproached.needsHands > 0) await stage('draft', `Re-approaches: ${reapproached.summary}`)

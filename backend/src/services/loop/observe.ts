@@ -177,7 +177,7 @@ type ReactedSend = {
   reaction: Reaction
 }
 
-// One row per countable reply or rewarded session of the sends `where` picks,
+// One row per countable reply or scored inquiry session of the sends `where` picks,
 // so a send's reactions may span rows; each carries every column a caller
 // buckets by.
 async function reactedSends(db: Db, projectId: ProjectId, where: SQL | undefined): Promise<ReactedSend[]> {

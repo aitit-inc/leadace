@@ -68,7 +68,7 @@ export type FeedbackModel = {
   evidence: EvidenceModel
   // The market's reply delay is this multiple of the measured one (delay.ts).
   trueDelayScale: number
-  // Human replies that carry no reward (rejections, neutral replies).
+  // Human replies that are not positive (rejections, neutral replies).
   nonPositiveReplyRate: number
 }
 

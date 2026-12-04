@@ -19,7 +19,7 @@
   //   SUPABASE_JWT_SECRET   (REQUIRED — needed to verify HS256 access tokens minted by lead-ace-mcp.
   //                          Supabase-issued frontend tokens go through the JWKS path first and don't
   //                          need this, but MCP-forwarded requests carry HS256 tokens that only the
-  //                          HS256 fallback in verifySupabaseJwt can validate. Use the same value as
+  //                          HS256 fallback in verifyJwt can validate. Use the same value as
   //                          on lead-ace-mcp; pull it from Supabase Dashboard → Settings → API → JWT Secret.)
   //   SUPABASE_URL
   //   STRIPE_SECRET_KEY

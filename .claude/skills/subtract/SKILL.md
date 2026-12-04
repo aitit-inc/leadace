@@ -1,6 +1,6 @@
 ---
 name: subtract
-description: "Subtraction pass on a change once its PR is open, before the Codex review: structure, optionality, comments and text the change does not need. Triggers: 'subtract', '引き算', 'quick refactor', 'リファクタリング', 'refactor what we just did'. Forked Opus subagent at high effort."
+description: "Subtraction pass on a change once its PR is open, before the review: structure, optionality, comments and text the change does not need. Triggers: 'subtract', '引き算', 'quick refactor', 'リファクタリング', 'refactor what we just did'. Forked Opus subagent at high effort."
 context: fork
 model: opus
 effort: high
@@ -8,7 +8,7 @@ effort: high
 
 # Subtract
 
-A pass over a change whose PR is open, before the Codex review: take out what the change does not need. What the change does stays the same. An edit that would alter it, or that needs a migration or new screenshots to verify, is reported with its alternative, not applied.
+A pass over a change whose PR is open, before the review: take out what the change does not need. What the change does stays the same. An edit that would alter it, or that needs a migration or new screenshots to verify, is reported with its alternative, not applied.
 
 ## Scope
 
@@ -19,13 +19,13 @@ A pass over a change whose PR is open, before the Codex review: take out what th
 
 ## Pass
 
-Edit only what the change introduced and the existing code it copies or routes around. In this order:
+Edit only what the change introduced and the existing code it copies or routes around. The standard is `CLAUDE.md` (Design Principles, Coding Rules) and the rules in `.claude/rules/` that cover the changed files: read them, then take out what they say the change should not have, in this order:
 
-1. **Structure** — every table, column, enum value, index, migration, stored or API shape, type, module and code path the change adds. What changes for the same reason lives in one place; what changes for different reasons stays apart, however alike it looks. So where the change stores or decides something the system already does, grow that place and remove the copy; a merge that has to branch on which caller it serves is two things forced into one. Fewer lines is a result, not the goal. A new main path is right when nothing existing fits.
-2. **Optionality** — every null, undefined or optional field the change adds is a real, distinct state of the business logic, or it goes: a default, a split type, or nothing. `unknown` stays only where outside data enters and is narrowed; `any` never.
-3. **Symptomatic fixes** — a guard that patches one case → write the rule instead.
-4. **Comments** — delete by default. Keep one only for a *why* the code cannot carry, or where dropping it would invite the bug it prevents. As short as it can be.
-5. **LLM-facing text** — prompts, skill / reference text, tool descriptions: shorten without changing meaning. No filler; plain words, short sentences.
+1. **Structure**: every table, column, enum value, index, migration, stored or API shape, type, module and code path the change adds. What changes for different reasons stays apart, however alike it looks: a merge that has to branch on which caller it serves is two things forced into one. Fewer lines is a result, not the goal. A new main path is right when nothing existing fits.
+2. **Optionality**: every null, undefined or optional field the change adds.
+3. **Guards** that patch one case.
+4. **Comments**: one that stays is as short as it can be.
+5. **Text a model reads**.
 
 ## Verify and report
 

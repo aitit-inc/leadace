@@ -366,6 +366,26 @@ pass/fail, exiting non-zero if any suite fails. The cloud-edition cluster
 The onboarding-chain smoke (`smoke.sh`) is not included either — it needs the
 Claude CLI and a live MCP grant; run it separately.
 
+### Adding or changing a suite
+
+CI runs no e2e suite, so a stale one stays unnoticed until someone runs it.
+
+- A new suite is registered in `regression-all.sh` or
+  `regression-cloud-all.sh` and described here, in the same PR.
+- It follows the shared skeleton: a header with what it covers,
+  `set -uo pipefail` without `-e`, a health check first, a `RUN_TAG`, cleanup
+  in a trap that honours `SKIP_CLEANUP`, PASS and FAIL counts, exit 0, 1 for
+  failed setup, 2 for a failed assertion.
+- It asserts the HTTP status and the rows that resulted, including that a
+  refused write wrote nothing.
+- It leaves the developer's tenant as it found it: its rows are tagged and
+  any tenant setting it changes is put back.
+- Fixtures are made up: `example.*` domains, no real recipient.
+- A PR that changes a constant or an error string updates every suite that
+  asserts it (search `e2e/` for the value); one that changes a token or
+  signature format updates the signer that mirrors it (`e2e/sign-*.sh`,
+  `e2e/mint-jwt.sh`).
+
 ### Cloud-edition regression cluster (quota / plan limits / Stripe webhook)
 
 The suites above run against the default dev worker (`:8787`), which is the
@@ -539,7 +559,9 @@ sign-in page (you are already signed in), the first chat of a workspace
 with no project, a tool call waiting for approval, a dashboard with a
 month of outreach behind it, the billing screens (self-host hides them),
 account deletion, and the `/q` page a recipient sees.
-`frontend/scripts/ui-scenarios.mjs` seeds that state and opens it.
+`frontend/scripts/ui-scenarios.mjs` seeds that state and opens it. A scenario
+asserts text its screen shows (`expect`), so a change to that text, seeded or
+the app's own, updates the script.
 
 ```bash
 cd frontend
@@ -641,17 +663,19 @@ so.
 
 The harness also runs inside a Claude Code cloud session, where the whole
 stack lives on one Ubuntu VM (4 vCPU / 16 GB / 30 GB). Everything that needs
-only curl, psql and the local stack works there; everything that needs an
-interactive browser does not. This is unrelated to the "cloud-edition" cluster
-above — that one is `LEADACE_EDITION=cloud`, a property of the API Worker, not
-of where the session runs.
+only curl, psql and the local stack works there, and so do headless
+screenshots; everything that needs a person at a browser does not. This is
+unrelated to the "cloud-edition" cluster above — that one is
+`LEADACE_EDITION=cloud`, a property of the API Worker, not of where the session
+runs.
 
 | Runs in a cloud session | Doesn't |
 | --- | --- |
 | `npm run typecheck` / `npm test` (backend), `npm run check` (frontend) | `./e2e/setup.sh`, `./e2e/smoke.sh` — the MCP OAuth dance needs Google sign-in in a browser |
 | `make dev` — Supabase, both Workers, the frontend | the real-Gmail leg of `regression-outbound.sh` — no connected `sending_identities` row |
-| `./e2e/regression-all.sh` | `npm run ui` screenshots — no browser |
+| `./e2e/regression-all.sh` | attaching an image to a PR — GitHub's upload has no API, only its signed-in web page |
 | `./e2e/cloud-edition-up.sh` + `./e2e/regression-cloud-all.sh` | anything driving a real Google / Gmail / Stripe account |
+| `npm run ui -- shot <scenario>` (frontend; `record` is untried) | |
 
 ### Configure the environment once
 
