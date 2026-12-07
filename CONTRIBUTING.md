@@ -77,10 +77,12 @@ Before opening your PR, please run:
 
 ```bash
 cd backend && npm run typecheck
+cd backend && npm test
 cd frontend && npm run check
+cd frontend && npm test
 ```
 
-Both must be clean. We rely on TypeScript strict + Zod schemas +
+All four must be clean. We rely on TypeScript strict + Zod schemas +
 drizzle's typed builder for correctness, and on integration verification
 (curl, end-to-end skill runs) for behaviour. Running these locally
 saves a CI round-trip.

@@ -23,7 +23,7 @@ Say what was expected, and where that is written, before reading the result.
 
 The one open issue labelled `production-check` holds the state. Its body names the open proposal, if any, then lists the waits: the date, what to read, the baseline, and where the reason is written. Its comments are the records, one per run, each saying what it covered: which runs, which release, which waits. Start each occasion where its last record ended; with none, the last seven days. Tick a wait off once it is read, or give it a new date when it could not be. No such issue, or more than one: say the read was not run, and stop.
 
-A proposal the person has closed: read the answer on it, take it off the body, and give the body the wait the answer calls for. Closed with no answer is a no. A no stays on the body with the numbers it stands on, and is not raised again while they stand.
+A closed proposal: read the person's answer on it, take it off the body, and give the body the wait the answer calls for. Closed with no answer is a no. A no stays on the body with the numbers it stands on, and is not raised again while they stand.
 
 ## Record
 
@@ -31,7 +31,7 @@ End with one record on the ledger: what was read, and each finding as one of fou
 
 1. **Matched**: one line.
 2. **A defect**: the product does not do what it already says it does, and a check (typecheck, a unit test, an `e2e/regression-*.sh`) fails before the fix and passes after. A PR with the numbers that show the defect, how to reproduce it, and the check's result before and after. It goes through the same steps as any other PR.
-3. **Something to weigh**: what the product should do, direction, wording, who is contacted, an expectation nobody wrote down, a step only the person can take. A proposal: an issue of its own labelled `human`, even when another issue covers the topic (link that one), which the person can decide from without opening the ledger or production. It opens with the decision asked, the options and the one recommended; then the evidence, and what was not checked and whether that could change the choice. The person decides, and closes it.
+3. **Something to weigh**: what the product should do, direction, wording, who is contacted, an expectation nobody wrote down, a step only the person can take. A proposal: an issue of its own labelled `human`, even when another issue covers the topic (link that one), which the person can decide from without opening the ledger or production. It opens with the decision asked, the options and the one recommended; then the evidence, and what was not checked and whether that could change the choice. The person decides in a comment or by closing it; skill `triage` closes one their comment settles.
 4. **Could not read**: too few cases, no access, a tool that fails or returns only part. Say which, and when to read again.
 
 A count is a tool's answer, given with its denominator and period. A cause is a guess until a count that could have shown it wrong was read: say which it is.

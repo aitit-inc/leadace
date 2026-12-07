@@ -29,7 +29,7 @@ Edit only what the change introduced and the existing code it copies or routes a
 
 ## Verify and report
 
-- Run the area's checks from CLAUDE.md (backend: `npm run typecheck`, `npm test`; frontend: `npm run check`). Changed SQL predicate → its `e2e/regression-*.sh` if the local stack is up.
+- Run the area's checks from CLAUDE.md (backend: `npm run typecheck`, `npm test`; frontend: `npm run check`, `npm test`). Changed SQL predicate → its `e2e/regression-*.sh` if the local stack is up.
 - Do not commit, push, or merge.
 - Report: each structure the change adds, removed or kept and why; what else was removed or reshaped and why; what was left as out of scope; check output verbatim on failure; last, one line for the PR body: what this pass removed, or that it removed nothing.
 

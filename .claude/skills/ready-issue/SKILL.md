@@ -1,6 +1,6 @@
 ---
 name: ready-issue
-description: "Take one issue a person marked ready for an agent and end with a PR, or a note on the issue saying why not. Triggers: 'ready の issue を片付ける', 'agent-ready を進める', 'ready issue'; a routine on a schedule or when the label is put on."
+description: "Take one issue marked ready for an agent and end with a PR, or a note on the issue saying why not. Triggers: 'ready の issue を片付ける', 'agent-ready を進める', 'ready issue'; a routine on a schedule or when the label is put on."
 ---
 
 # Ready issue
@@ -9,13 +9,13 @@ The goal is that small, settled work gets done without the person starting a ses
 
 ## What to take
 
-A person puts `agent-ready` on, never an agent. It says three things: what must be true when it is done is settled, and getting there is small; a check (typecheck, a unit test, an `e2e/regression-*.sh`) can show it is; it needs no judgment on wording or looks and no write to production.
+The person puts `agent-ready` on, or skill `triage` does on its own bar. It says three things: what must be true when it is done is settled, and getting there is small; a check (typecheck, a unit test, an `e2e/regression-*.sh`) can show it is; it needs no judgment on wording or looks and no write to production.
 
 While an open `agent-ready` issue has an open PR, take none: that PR is waiting for the person, and their review is the scarce part.
 
 Take none either while one is `in-progress` with no open PR: a run is on it, a run died, or the person closed its PR, and nothing here tells which. Leave the issue as it is and tell the person which one: taking `in-progress` off lets the next run start it again, taking `agent-ready` off takes it back.
 
-Otherwise take the oldest open issue labelled `agent-ready` and neither `human` nor `measure-first`. Put `in-progress` on it before starting. None: say so, and stop.
+Otherwise take the open issue labelled `agent-ready`, and none of `human`, `measure-first` and `no-agent`, that costs most if left; the oldest when nothing tells them apart. Put `in-progress` on it before starting. None: say so, and stop.
 
 A session that cannot write to issues or open a PR says so and stops before changing anything.
 

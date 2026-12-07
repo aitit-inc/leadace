@@ -34,7 +34,7 @@ A diff under about 150 changed lines: one reviewer does both. Any other: one beh
 - **BLOCK** needs one of:
   - a failure: a concrete input or state, the path through the code as `file:line`, and the wrong result;
   - a written rule the diff breaks, quoted with its file, whose reason applies to this code;
-  - the PR's own bar unmet: the diff does not reach 果たしたと言える状態; a changed line serves nothing the PR is for; or the body lacks what the template asks for this change (利用者から見える変化 leaves out a change a user sees, or the evidence the template names for this kind of change is missing or has no result).
+  - the PR's own bar unmet: the diff does not meet 完了条件; a changed line serves nothing the PR is for; or the body lacks what the template asks for this change (利用者への影響 leaves out a change a user sees, or the evidence the template names for this kind of change is missing or has no result).
 - **ASK**: a doubt the code could not settle. One question the author can answer with a fact.
 - **OUTSIDE**: a defect in code the diff does not change. It does not block.
 

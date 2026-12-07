@@ -671,7 +671,7 @@ runs.
 
 | Runs in a cloud session | Doesn't |
 | --- | --- |
-| `npm run typecheck` / `npm test` (backend), `npm run check` (frontend) | `./e2e/setup.sh`, `./e2e/smoke.sh` — the MCP OAuth dance needs Google sign-in in a browser |
+| `npm run typecheck` / `npm test` (backend), `npm run check` / `npm test` (frontend) | `./e2e/setup.sh`, `./e2e/smoke.sh` — the MCP OAuth dance needs Google sign-in in a browser |
 | `make dev` — Supabase, both Workers, the frontend | the real-Gmail leg of `regression-outbound.sh` — no connected `sending_identities` row |
 | `./e2e/regression-all.sh` | attaching an image to a PR — GitHub's upload has no API, only its signed-in web page |
 | `./e2e/cloud-edition-up.sh` + `./e2e/regression-cloud-all.sh` | anything driving a real Google / Gmail / Stripe account |

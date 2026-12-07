@@ -10,5 +10,17 @@
       "Bash(gog gmail thread get *)",
       "Bash(gog gmail search *)"
     ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/cloud-node24.sh"
+          }
+        ]
+      }
+    ]
   }
 }

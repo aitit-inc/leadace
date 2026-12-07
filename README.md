@@ -236,7 +236,9 @@ Pre-release checks:
 
 ```bash
 cd backend && npm run typecheck
+cd backend && npm test
 cd frontend && npm run check
+cd frontend && npm test
 ```
 
 ### Updating dependencies (lockfile gotcha)

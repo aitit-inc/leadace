@@ -46,6 +46,7 @@ jobs:
       # check only verifies the type surface, not the runtime values.
       - run: cp .env.example .env
       - run: npm run check
+      - run: npm test
 
   plugin:
     name: plugin validate

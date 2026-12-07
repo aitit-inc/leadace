@@ -27,9 +27,10 @@ make dev                         # local stack: Supabase + migrate + seed + API 
 cd backend && npm run typecheck  # required before committing backend TS
 cd backend && npm test           # backend unit tests (Vitest)
 cd frontend && npm run check     # required before committing frontend
+cd frontend && npm test          # frontend unit tests (Vitest)
 ```
 
-The three check commands are the pre-release checklist. Local E2E harness:
+The four check commands are the pre-release checklist. Local E2E harness:
 `e2e/README.md` (prerequisites: skill `local-e2e`). A screen that needs a
 particular account state (an approval card, a recipient's `/q` page) is
 seeded and opened, screenshotted or recorded by `cd frontend && npm run ui`,

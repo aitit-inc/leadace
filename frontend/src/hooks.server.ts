@@ -14,7 +14,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 	'X-Content-Type-Options': 'nosniff',
 	'Referrer-Policy': 'strict-origin-when-cross-origin',
 	'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
-	'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
+	'Permissions-Policy': 'geolocation=(), microphone=(self), camera=()',
 	'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
 };
 

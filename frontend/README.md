@@ -21,6 +21,7 @@ npm run dev                # → http://localhost:5273
 
 ```sh
 npm run check
+npm test
 ```
 
 ## Updating dependencies (lockfile gotcha)

@@ -199,5 +199,5 @@ Next:
   nohup make dev >/tmp/leadace-dev.log 2>&1 &   # API :8787, MCP :8788, frontend :5273
   ./e2e/regression-all.sh                       # curl-only suites
   cd backend && npm run typecheck && npm test
-  cd frontend && npm run check
+  cd frontend && npm run check && npm test
 EOF

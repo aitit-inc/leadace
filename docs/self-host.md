@@ -425,8 +425,7 @@ Cloudflare Pages project.
 The open-source mirror ships **no deploy workflow** — SurpassOne's
 production pipeline (`deploy.yml`) is kept in a private repo so its
 secrets and account wiring never live in public. The mirror only carries
-`check.yml` (typecheck / lint / build). If you want push-to-deploy, add
-your own workflow.
+`check.yml`. If you want push-to-deploy, add your own workflow.
 
 A minimal `.github/workflows/deploy.yml` for a self-host fork:
 

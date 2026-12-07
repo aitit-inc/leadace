@@ -4,9 +4,9 @@ Six viewpoints. Ask yours of everything you were handed to review, and answer fr
 
 ## Purpose and scope
 
-- Does the diff reach 果たしたと言える状態 as the PR body states it?
+- Does the diff meet 完了条件 as the PR body states it?
 - Does every changed line serve what the PR is for? One that does not goes in its own PR. No log, dump, `.env` or other local file came in with the commit.
-- Does 利用者から見える変化 name every change a user of the product will see?
+- Does 利用者への影響 name every change a user of the product will see?
 
 ## Design
 
