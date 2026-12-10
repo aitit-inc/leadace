@@ -34,7 +34,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { searchOnce, searchPrompt, type MapRows } from '../src/services/pipeline/discover'
+import { laneStarts, searchOnce, searchPrompt, type MapRows } from '../src/services/pipeline/discover'
 import { LlmError, type LlmEnv } from '../src/services/llm'
 import { apexDomainOf, parseIndustryVocabulary } from '../src/services/pipeline/context'
 import { utcDateKey } from '../src/domain/time'
@@ -203,23 +203,34 @@ async function collect(target: string, provider: Provider, extractors: (string |
   const passPath = resolve(passesDir(dir, run), 'search.json')
   if (!existsSync(passPath)) {
     const rows: MapRows = { active: spec.strategies.map(({ slug, approach }) => ({ slug, approach })), closed: [], pinned: null }
-    const prompt = searchPrompt({ rows, business: spec.business, salesStrategy: spec.salesStrategy, map: null, reviewFeedback: null, targetCountries: spec.targetCountries, industries, today: utcDateKey() })
-    try {
-      const searched = await onceMore('search', () => withUsage(() => searchOnce(env, { prompt, rows, industries, standings: async (domains) => domains.map(() => 'new' as const) })))
-      writeJson(passPath, {
-        strategy: 'search',
-        searchQueries: searched.usage.searchQueries,
-        searchText: searched.value.map,
-        candidates: searched.value.candidates,
-        extractionFailed: null,
-        usage: searched.usage,
-        cost: searched.cost,
-      })
-    } catch (e) {
-      if (!(e instanceof LlmError)) throw e
-      console.log(`  search never landed, rerun to re-buy: ${e.message}`)
+    const starts = laneStarts(rows)
+    const search = (start: (typeof starts)[number], i: number) => {
+      const prompt = searchPrompt({ rows, business: spec.business, salesStrategy: spec.salesStrategy, map: null, reviewFeedback: null, targetCountries: spec.targetCountries, industries, today: utcDateKey(), lane: { n: i + 1, of: starts.length, start } })
+      return searchOnce(env, { prompt, rows, industries, standings: async (domains) => domains.map(() => 'new' as const) })
+    }
+    // A search that fails twice is lost and the others carry the pass. Every
+    // search is awaited inside the one usage scope, so the pass's usage is
+    // what all of them spent.
+    const searched = await withUsage(() => Promise.all(starts.map((start, i) =>
+      onceMore(`search ${i + 1}`, () => search(start, i)).catch((e: unknown) => {
+        if (!(e instanceof LlmError)) throw e
+        return null
+      }),
+    )))
+    const landed = searched.value.flatMap((s) => (s === null ? [] : [s]))
+    if (landed.length === 0) {
+      console.log('  no search landed, rerun to re-buy')
       return
     }
+    writeJson(passPath, {
+      strategy: 'search',
+      searchQueries: searched.usage.searchQueries,
+      searchText: landed.map((s) => s.notes).join('\n'),
+      candidates: landed.flatMap((s) => s.candidates),
+      extractionFailed: null,
+      usage: searched.usage,
+      cost: searched.cost,
+    })
   }
 
   const passes = [readJson(passPath, candidatesSchema.shape.passes.element)]

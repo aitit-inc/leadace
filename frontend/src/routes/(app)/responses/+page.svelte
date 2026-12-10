@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { page } from '$app/state';
+  import { listLoadPending, pendingListQuery } from '$lib/list-query';
   import type { ResponseType } from '$lib/types/responses';
   import ChannelBadge from '$lib/components/ChannelBadge.svelte';
   import SentimentBadge from '$lib/components/SentimentBadge.svelte';
@@ -16,20 +16,15 @@
   let filterType = $derived<string>(data.filters.responseType ?? '');
   let filterAnswer = $derived<string>(data.filters.answer ?? '');
 
-  function updateUrl(next: { sentiment?: string; responseType?: string; answer?: string; page?: number }) {
-    const sp = new URLSearchParams(page.url.searchParams);
-    const sentiment = next.sentiment ?? filterSentiment;
-    const responseType = next.responseType ?? filterType;
-    const answer = next.answer ?? filterAnswer;
-    const nextPage = next.page ?? data.page;
-
-    if (sentiment) sp.set('sentiment', sentiment);
-    else sp.delete('sentiment');
-    if (responseType) sp.set('responseType', responseType);
-    else sp.delete('responseType');
-    if (answer) sp.set('answer', answer);
-    else sp.delete('answer');
-    if (next.page !== undefined && nextPage > 1) sp.set('page', String(nextPage));
+  function updateUrl(next: { sentiment?: string; responseType?: string; answer?: string; page: number }) {
+    const sp = pendingListQuery();
+    for (const key of ['sentiment', 'responseType', 'answer'] as const) {
+      const value = next[key];
+      if (value === undefined) continue;
+      if (value) sp.set(key, value);
+      else sp.delete(key);
+    }
+    if (next.page > 1) sp.set('page', String(next.page));
     else sp.delete('page');
 
     const qs = sp.toString();
@@ -150,5 +145,5 @@
       {/each}
     </div>
   </div>
-  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} />
+  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} disabled={listLoadPending()} />
 {/if}

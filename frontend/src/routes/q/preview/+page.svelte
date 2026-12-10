@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { page } from '$app/state';
+  import { navigating, page } from '$app/state';
+  import { untrack } from 'svelte';
   import {
     sendPreviewChatMessage,
     type InquiryChatTurn,
@@ -20,27 +21,42 @@
   let filterQ = $derived(data.q ?? '');
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function updateUrl(next: { prospect?: string | null; q?: string }) {
+  // A load of the q this page pushed lags the typing; only a q from elsewhere
+  // (back, a link) replaces the box's text.
+  let queryText = $state(untrack(() => filterQ));
+  let pushedQ: string | null = null;
+  $effect.pre(() => {
+    if (filterQ !== pushedQ) queryText = filterQ;
+    pushedQ = null;
+  });
+
+  // Every navigation carries what the box holds, so a prospect picked before
+  // the search's timer fires keeps both.
+  function updateUrl(prospect?: string) {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const q = queryText.trim();
+    pushedQ = q;
     const sp = new URLSearchParams(page.url.searchParams);
-    if (next.prospect !== undefined) {
-      if (next.prospect) sp.set('prospect', next.prospect);
+    if (prospect !== undefined) {
+      if (prospect) sp.set('prospect', prospect);
       else sp.delete('prospect');
     }
-    if (next.q !== undefined) {
-      if (next.q) sp.set('q', next.q);
-      else sp.delete('q');
-    }
+    if (q) sp.set('q', q);
+    else sp.delete('q');
     void goto(`?${sp}`, { replaceState: true, keepFocus: true, noScroll: true });
   }
 
   function onProspectChange(e: Event & { currentTarget: HTMLSelectElement }) {
-    updateUrl({ prospect: e.currentTarget.value || null });
+    updateUrl(e.currentTarget.value);
   }
 
-  function onQueryInput(e: Event) {
-    const next = (e.currentTarget as HTMLInputElement).value.trim();
+  function onQueryInput() {
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => updateUrl({ q: next }), 200);
+    debounceTimer = setTimeout(() => {
+      // A navigation away from this page is under way: pushing now would cancel it.
+      if (navigating.to && navigating.to.url.pathname !== page.url.pathname) return;
+      updateUrl();
+    }, 200);
   }
 
   $effect(() => () => {
@@ -84,7 +100,7 @@
         <label for="preview-prospect" class="shrink-0 font-medium text-text">Preview as</label>
         <input
           type="text"
-          value={filterQ}
+          bind:value={queryText}
           oninput={onQueryInput}
           placeholder="Search…"
           aria-label="Search prospects"

@@ -14,6 +14,7 @@ import { LlmError, streamLlmChat, type ChatCall, type ChatRequest, type ChatStre
 import { takeChatRateSlot, MAIN_CHAT_TURNS_PER_TENANT_PER_DAY } from '../chat-rate-limit'
 import { listProjects } from '../projects'
 import { listProjectAttention, listTenantAttention } from '../attention'
+import { noticeEmailRoute } from '../notifications'
 import { parseEdition } from '../../domain/edition'
 import {
   appendMessage,
@@ -187,12 +188,13 @@ export function inReadingOrder(messages: MessageView[]): MessageView[] {
 
 async function buildContext(deps: ChatTurnDeps, threadProjectId: string | null, unattended: boolean): Promise<string> {
   const edition = parseEdition(deps.env.LEADACE_EDITION)
-  const [projects, attention] = await deps.run((db) =>
+  const [projects, attention, jobEmail] = await deps.run((db) =>
     Promise.all([
       listProjects(db, deps.tenantId),
       threadProjectId
         ? listProjectAttention(db, deps.tenantId, deps.userId, edition, asProjectId(threadProjectId))
         : listTenantAttention(db, deps.tenantId, deps.userId, edition),
+      noticeEmailRoute(db, deps.tenantId, 'cron'),
     ]),
   )
   return buildSystemInstruction({
@@ -200,6 +202,7 @@ async function buildContext(deps: ChatTurnDeps, threadProjectId: string | null, 
     projects: projects.ok ? projects.value.projects.map((p) => ({ id: p.id, name: p.name, setUp: p.setUp })) : [],
     threadProjectId,
     attention: attention.ok ? attention.value : null,
+    jobEmail: jobEmail.state,
     appUrl: deps.env.APP_URL,
     unattended,
   })

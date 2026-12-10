@@ -4,6 +4,7 @@ import { zodResponsesFunction, zodTextFormat } from 'openai/helpers/zod'
 import type { FunctionTool, Response, ResponseCreateParamsNonStreaming, ResponseInputItem, ResponseOutputText } from 'openai/resources/responses/responses'
 import { z } from 'zod'
 import type { LlmModel } from '../../domain/paid-calls'
+import { personWaits } from '../paid-calls'
 import { LlmError, recordUsage, type Citation, type GroundedText } from './common'
 
 export type OpenAIRoute = {
@@ -82,10 +83,17 @@ async function attempt<R extends Response>(call: OpenAICall, tier: Tier, timeout
   return response
 }
 
+// Flex is half the price and answers later, so it serves only calls nobody
+// waits on; null: the call goes straight to the default tier.
+export function flexTimeoutFor(call: Pick<OpenAICall, 'flexTimeoutMs'>, waited: boolean): number | null {
+  return waited ? null : call.flexTimeoutMs
+}
+
 async function withTier<R extends Response>(call: OpenAICall, send: Send<R>): Promise<R> {
-  if (call.flexTimeoutMs === null) return attempt(call, 'default', call.timeoutMs, send)
+  const flexTimeoutMs = flexTimeoutFor(call, personWaits())
+  if (flexTimeoutMs === null) return attempt(call, 'default', call.timeoutMs, send)
   try {
-    return await attempt(call, 'flex', call.flexTimeoutMs, send)
+    return await attempt(call, 'flex', flexTimeoutMs, send)
   } catch (e) {
     if (!(e instanceof LlmError) || !e.unavailable) throw e
     return attempt(call, 'default', call.timeoutMs, send)

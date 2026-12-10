@@ -62,16 +62,38 @@ export function nextCycleStep(s: {
   return { kind: 'discover', count: s.want }
 }
 
-// A discover job's count is prospects to register; null ends the job. A pass
-// that registered nothing ends it too, as a dry pass ends the day.
-export function nextDiscoverPass(s: {
-  wanted: number
-  registered: number
-  lastRegistered: number
-  passes: number
-  paused: boolean
-}): { count: number } | null {
-  const left = s.wanted - s.registered
-  if (left <= 0 || s.paused || s.lastRegistered === 0 || s.passes >= MAX_DISCOVERY_PASSES) return null
+// One pass that registers nothing is not a spent market: on a new one, a pass
+// listed 9 candidates and none fit, where the next run's 13 held 3 (#1238,
+// 2026-12-09). Someone asked for these prospects, so the job looks once more.
+const DRY_PASSES = 2
+
+// A discover job's count is prospects to register; null ends the job.
+// `registeredByPass` holds what each pass so far registered, in order.
+export function nextDiscoverPass(s: { wanted: number; registeredByPass: number[]; paused: boolean }): { count: number } | null {
+  const left = s.wanted - s.registeredByPass.reduce((sum, n) => sum + n, 0)
+  const lastHit = s.registeredByPass.findLastIndex((n) => n > 0)
+  const dryPasses = s.registeredByPass.length - 1 - lastHit
+  if (left <= 0 || s.paused || dryPasses >= DRY_PASSES || s.registeredByPass.length >= MAX_DISCOVERY_PASSES) return null
   return { count: left }
+}
+
+// Workers holds six connections waiting on a response (a seventh queues), and
+// a model call waits for its whole answer, so six candidates are the most
+// judged side by side.
+export const JUDGE_WAVE = 6
+
+// The searcher's best go to judging first; ties keep the order found.
+export function judgeOrder<T extends { priority: number }>(candidates: T[]): T[] {
+  return [...candidates].sort((a, b) => a.priority - b.priority)
+}
+
+// Whether the count asked for is filled: `wanted` is prospects to register,
+// null when no count is asked for.
+export function countReached(wanted: number | null, registered: number): boolean {
+  return wanted !== null && registered >= wanted
+}
+
+// How many candidates to judge next; 0 ends the judging.
+export function nextJudgeWave(s: { wanted: number | null; registered: number; pending: number }): number {
+  return countReached(s.wanted, s.registered) ? 0 : Math.min(JUDGE_WAVE, s.pending)
 }

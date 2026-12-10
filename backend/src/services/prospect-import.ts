@@ -34,6 +34,7 @@ import {
 import { ok, err, type ServiceResult } from './result'
 import { debitFound } from './credits'
 import { nextFoundRegistration, type FoundRegistration } from '../domain/credits'
+import { countReached } from '../domain/cycle-plan'
 import { resolveProject } from './projects'
 import { hasContactExpr } from './prospects'
 import { loadProjectOutboundAllowlist } from './project-settings'
@@ -445,7 +446,7 @@ async function buildDedupIndex(
 
 type BatchSkipped = {
   name: string
-  reason: 'plan_limit' | 'unknown_industry' | 'unknown_strategy' | DedupSkipReason
+  reason: 'plan_limit' | 'over_count' | 'unknown_industry' | 'unknown_strategy' | DedupSkipReason
   detail?: string
 }
 
@@ -496,8 +497,25 @@ async function spendFound(db: Db, tenantId: TenantId, prospectId: number, budget
 }
 
 // The registering path's own claim, never the request body's: the hosted
-// discovery pipeline registers 'found', every API caller 'brought_in'.
-export type Registration = { origin: 'brought_in' } | ({ origin: 'found' } & Found)
+// discovery pipeline registers 'found', every API caller 'brought_in'. `room`
+// is how many of the rows the job's count still takes (null: all of them): a
+// row past it is skipped, so one that fails to register leaves its place.
+export type Registration = { origin: 'brought_in' } | ({ origin: 'found'; room: number | null } & Found)
+
+async function targetsInProject(db: Db, tenantId: TenantId, projectId: ProjectId, domains: string[]): Promise<Map<string, number>> {
+  const rows = await db
+    .select({ domain: organizations.domain, id: prospects.id })
+    .from(projectProspects)
+    .innerJoin(prospects, eq(prospects.id, projectProspects.prospectId))
+    .innerJoin(organizations, eq(organizations.id, prospects.organizationId))
+    .where(and(
+      eq(projectProspects.tenantId, tenantId),
+      eq(projectProspects.projectId, projectId),
+      eq(projectProspects.qualified, true),
+      inArray(organizations.domain, domains),
+    ))
+  return new Map(rows.map((r) => [r.domain, r.id]))
+}
 
 export async function batchRegister(
   db: Db,
@@ -508,6 +526,7 @@ export async function batchRegister(
 ): Promise<ServiceResult<BatchRegisterResult>> {
   const { projectId: projectRef, prospects: inputs } = input
   const billable = path.origin === 'found' && path.verdict === 'billable'
+  const room = path.origin === 'found' ? path.room : null
   // A prospect the person brings in is a fit by their judgment.
   const judgment: DiscoveryJudgment = path.origin === 'found' && path.verdict === 'unqualified' ? path.judgment : 'fit'
 
@@ -573,6 +592,15 @@ export async function batchRegister(
   // (domain/credits.ts nextFoundRegistration); the caller tops up afterwards.
   if (path.origin === 'found') await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId}))`)
   const foundBudget = billable ? await readFoundBudget(db, tenantId, tp) : null
+  // The step that registers what discovery found reruns from its start, and
+  // may overlap its earlier run. A count comes only from a discover job, whose
+  // search passed these domains as new, so a target the project holds for
+  // one, read under the lock, is that row's earlier registration: it is
+  // reported again, and nothing is written or spent.
+  const landed = billable && projectId && room !== null
+    ? await targetsInProject(db, tenantId, projectId, inputs.map((i) => i.organizationDomain))
+    : new Map<string, number>()
+  const again: BatchRegisterResult['registered'] = []
 
   const dedup = await buildDedupIndex(db, tenantId, projectId, inputs)
 
@@ -581,6 +609,16 @@ export async function batchRegister(
   const emailsToVerify: string[] = []
 
   for (const input of inputs) {
+    const before = landed.get(input.organizationDomain)
+    if (before !== undefined) {
+      again.push({ id: before, name: input.name })
+      if (input.email && !input.emailNoSolicitation) emailsToVerify.push(input.email)
+      continue
+    }
+    if (countReached(room, again.length + registered.length)) {
+      skipped.push({ name: input.name, reason: 'over_count' })
+      continue
+    }
     if (prospectBudget !== null && registered.length >= prospectBudget) {
       skipped.push({ name: input.name, reason: 'plan_limit' })
       continue
@@ -649,7 +687,7 @@ export async function batchRegister(
     if (input.email && !input.emailNoSolicitation) emailsToVerify.push(input.email)
   }
 
-  return ok({ registered, skippedDetails: skipped, emailsToVerify })
+  return ok({ registered: [...again, ...registered], skippedDetails: skipped, emailsToVerify })
 }
 
 export type Rejudged = { prospectId: number; input: ProspectInput } & Found
@@ -666,21 +704,25 @@ function reachableOnFile(p: OnFile, channels: readonly OutboundChannel[]): boole
 // prospectToRejudge decides, checked again here on locked rows. A fit fills in
 // contacts where none is on file and becomes a target. What is on file after
 // the write decides the charge: a found prospect reachable for the first time
-// spends the found allowance as a new one does.
+// spends the found allowance as a new one does. `room` is how many billable
+// rows the job's count still takes (null: all of them). A billable row no
+// longer open that the project still holds as a target reads as applied: the
+// step reruns from its start, and its earlier run applied it.
 export async function applyRejudged(
   db: Db,
   tenantId: TenantId,
   edition: Edition,
   projectId: ProjectId,
   rows: Rejudged[],
-): Promise<ServiceResult<{ skipped: Map<number, 'plan_limit' | DedupSkipReason>; emailsToVerify: string[] }>> {
+  room: number | null,
+): Promise<ServiceResult<{ skipped: Map<number, 'plan_limit' | 'over_count' | DedupSkipReason>; emailsToVerify: string[] }>> {
   const ids = rows.map((r) => r.prospectId)
   const emails = rows.flatMap((r) => (r.input.email ? [r.input.email] : []))
   const forms = rows.flatMap((r) => (r.input.contactFormUrl ? [r.input.contactFormUrl] : []))
   const otherPp = alias(projectProspects, 'other_pp')
   const otherP = alias(prospects, 'other_p')
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId}))`)
-  const [open, takenEmails, takenForms, charged, budget, allowlist] = await Promise.all([
+  const [open, stillTargets, takenEmails, takenForms, charged, budget, allowlist] = await Promise.all([
     db
       .select({
         id: prospects.id,
@@ -713,6 +755,21 @@ export async function applyRejudged(
       // The person's own edits take no tenant lock; the row locks hold them
       // off until this write lands, so it never overwrites one.
       .for('update', { of: [projectProspects, prospects] }),
+    db
+      .select({ id: projectProspects.prospectId })
+      .from(projectProspects)
+      .innerJoin(prospects, eq(prospects.id, projectProspects.prospectId))
+      .innerJoin(organizations, eq(organizations.id, prospects.organizationId))
+      .where(and(
+        eq(projectProspects.tenantId, tenantId),
+        eq(projectProspects.projectId, projectId),
+        inArray(projectProspects.prospectId, ids),
+        eq(projectProspects.status, 'new'),
+        eq(projectProspects.qualified, true),
+        eq(projectProspects.judgment, 'fit'),
+        eq(prospects.doNotContact, false),
+        eq(organizations.doNotContact, false),
+      )),
     emails.length > 0
       ? db.select({ email: prospects.email }).from(prospects).where(and(eq(prospects.tenantId, tenantId), inArray(prospects.email, emails)))
       : Promise.resolve([]),
@@ -724,11 +781,13 @@ export async function applyRejudged(
     loadProjectOutboundAllowlist(db, projectId),
   ])
   const held = new Map(open.map((r) => [r.id, r]))
+  const targets = new Set(stillTargets.map((r) => r.id))
   const used = new Set(takenEmails.flatMap((r) => (r.email ? [r.email] : [])))
   const formOwner = new Map(takenForms.flatMap((r) => (r.form ? [[r.form, r.id] as const] : [])))
   const chargedBefore = new Set(charged.map((r) => r.prospectId))
   const { outboundChannels: channels } = allowlist
-  const skipped = new Map<number, 'plan_limit' | DedupSkipReason>()
+  const skipped = new Map<number, 'plan_limit' | 'over_count' | DedupSkipReason>()
+  let billableApplied = 0
   const emailsToVerify: string[] = []
   const now = new Date()
   const inProject = (prospectId: number) =>
@@ -737,7 +796,8 @@ export async function applyRejudged(
     const { prospectId, input: found } = r
     const row = held.get(prospectId)
     if (row === undefined) {
-      skipped.set(prospectId, 'already_in_project')
+      if (r.verdict === 'billable' && targets.has(prospectId)) billableApplied++
+      else skipped.set(prospectId, 'already_in_project')
       continue
     }
     // A miss leaves the row as it was but for what the judgment saw.
@@ -758,6 +818,10 @@ export async function applyRejudged(
     const formHolder = input.contactFormUrl ? formOwner.get(input.contactFormUrl) : undefined
     if (formHolder !== undefined && formHolder !== prospectId) {
       skipped.set(prospectId, 'form_url_duplicate')
+      continue
+    }
+    if (r.verdict === 'billable' && countReached(room, billableApplied)) {
+      skipped.set(prospectId, 'over_count')
       continue
     }
     const mayCharge = r.verdict === 'billable' && row.origin === 'found' && !chargedBefore.has(prospectId) && !reachableOnFile(row, channels)
@@ -782,6 +846,7 @@ export async function applyRejudged(
       .set({ qualified: true, judgment: 'fit', matchReason: input.matchReason!, updatedAt: now })
       .where(inProject(prospectId))
     if (mayCharge && after && reachableOnFile(after, channels)) await spendFound(db, tenantId, prospectId, budget, registration, now)
+    if (r.verdict === 'billable') billableApplied++
     if (input.email) {
       used.add(input.email)
       if (!input.emailNoSolicitation) emailsToVerify.push(input.email)

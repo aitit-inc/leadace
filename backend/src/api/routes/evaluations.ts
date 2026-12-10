@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '../zvalidator'
 import { z } from 'zod'
-import { getProjectStats } from '../../services/loop/observe'
+import { getProjectStats, statsQuerySchema } from '../../services/loop/observe'
 import { getHistory } from '../../services/loop/history'
 import { projectRefParamSchema } from '../../services/projects'
 import { respondWithError } from '../respond'
@@ -25,8 +25,9 @@ evaluationsRouter.get(
 evaluationsRouter.get(
   '/projects/:id/stats',
   zValidator('param', projectRefParamSchema),
+  zValidator('query', statsQuerySchema),
   async (c) => {
-    const result = await getProjectStats(c.get('db'), c.get('tenantId'), c.req.valid('param').id)
+    const result = await getProjectStats(c.get('db'), c.get('tenantId'), c.req.valid('param').id, c.req.valid('query'))
     if (!result.ok) return respondWithError(c, result)
     return c.json(result.value)
   },

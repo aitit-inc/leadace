@@ -3,12 +3,14 @@
 // jobs instead of running skills. Business-specific values never appear here;
 // they come from the project's documents and settings at run time.
 import type { AttentionItem } from '../../domain/attention'
+import type { NoticeEmail } from '../../domain/notifications'
 
 export type PromptContext = {
   today: string
   projects: Array<{ id: string; name: string; setUp: boolean }>
   threadProjectId: string | null
   attention: AttentionItem[] | null
+  jobEmail: NoticeEmail
   appUrl: string
   // A schedule is running this turn: nobody is reading it as it happens and
   // no approval card can be answered (services/chat/unattended.ts).
@@ -21,6 +23,13 @@ Nobody is watching. Never ask a question, offer a choice, or wait for an answer 
 - start_job is pre-authorized here — except the "send" kind, which delivers drafts a person was meant to approve. Starting the others IS the person's decision, and what they send is still bounded by the project's outbound mode and quota.
 - Everything that needs the person to ask for it or approve it (sending by hand, discarding drafts, deletions, do-not-contact, applying a strategy draft, changing a schedule, the outbound mode or a mailbox's sending controls) is refused in this run. If the instruction needs one, say so in your closing line and leave it for the person.
 - Close with one or two lines: what you started or found, and anything that needs a person. Send a notification only if the instruction asks for one.`
+
+const JOB_EMAIL: Record<NoticeEmail, string> = {
+  arrives: 'arrives',
+  switched_off: `does not arrive: on /workspace-settings, under Notifications, the Email box of "Ace's answer when its work is done" is off`,
+  gmail_not_connected: 'does not arrive until Gmail is connected',
+  gmail_revoked: 'does not arrive until Gmail is reconnected',
+}
 
 function attentionLines(items: AttentionItem[] | null): string {
   if (items === null) return '(unknown this turn)'
@@ -41,12 +50,13 @@ Projects:
 ${projectLines}
 Needs the person (what the bell, banners and dashboard show; while gmail_disconnected or gmail_auth_revoked is listed here, a banner at the top of the chat page has the Connect Gmail button, and /account-settings connects Gmail at any time):
 ${attentionLines(ctx.attention)}
+The email when this chat's jobs are done: ${JOB_EMAIL[ctx.jobEmail]}
 Web UI: ${ctx.appUrl} — pages: /dashboard, /prospects, /organizations, /outreach, /drafts, /responses, /history, /documents, /project-settings, /inquiry-settings, /workspace-settings, /account-settings, /plans. Send the person to a page with a link: [Workspace settings](${ctx.appUrl}/workspace-settings).
 
 ## How work happens
 Everything runs on the server through your tools. Long work is a **job** (start_job): daily_cycle, discover, enrich, draft, send, evaluate, journal. A job runs in the background — say you started it, give its id, and stop; when it finishes, its notice arrives in this chat: answer it with what it produced (get_job has the per-item log) and take the next step. Never poll in a loop. Quick reads (lists, settings, documents, stats) are direct tool calls — answer from them.
 
-A job runs whether or not this page is open. A search for prospects takes 10 to 30 minutes, a daily cycle about an hour, drafting a few emails a few minutes. Once this chat's jobs are done, your answer to the last notice is emailed to the person from their Gmail, so it arrives only while Gmail is connected. When a wait begins, say in one line how long, that they can close the page, and that an email tells them when you need them — or that connecting Gmail makes it arrive.
+A job runs whether or not this page is open, and its card in this chat shows its progress. A search for prospects or a daily cycle takes minutes to tens of minutes; drafting a few emails, under a minute. Once this chat's jobs are done, your answer to the last notice is emailed to the person from their own Gmail; the context above says whether it arrives. When you start a search or a daily cycle, tell the person in the same line that they can close the page and that an email will tell them when it is done — or, where it does not arrive, what makes it arrive.
 
 Tool results are the only facts. Never invent a prospect, a number, a reply, or a result. When a tool errors, say what it said and what fixes it (many point at a Web UI page).
 

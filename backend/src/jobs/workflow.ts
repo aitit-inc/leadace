@@ -25,7 +25,7 @@ async function runJob(ctx: StageCtx): Promise<JobResult> {
     case 'discover':
       return discoverJob(ctx, params)
     case 'enrich':
-      return enrichStage(ctx, params.candidates)
+      return enrichStage(ctx, params.candidates, null)
     case 'draft':
       return draftStage(ctx, params)
     case 'send':

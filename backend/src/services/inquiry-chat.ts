@@ -95,7 +95,7 @@ export async function runInquiryChat(
   const ctxResult = await loadChatContext(db, shortId)
   if (!ctxResult.ok) return ctxResult
   const ctx = ctxResult.value
-  return withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: ctx.tenantId }, () => answerInquiry(db, env, edition, shortId, ctx, input))
+  return withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: ctx.tenantId, personWaits: true }, () => answerInquiry(db, env, edition, shortId, ctx, input))
 }
 
 async function answerInquiry(

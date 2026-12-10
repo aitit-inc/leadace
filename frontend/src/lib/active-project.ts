@@ -4,7 +4,8 @@
 // short enough that abandoned browsers don't hold a tenant pointer indefinitely).
 
 import { browser, dev } from '$app/environment';
-import { invalidate } from '$app/navigation';
+import { goto, invalidate } from '$app/navigation';
+import { page } from '$app/state';
 
 export const ACTIVE_PROJECT_COOKIE = 'leadace_active_project';
 
@@ -19,8 +20,31 @@ export function rememberActiveProject(id: string): void {
 	document.cookie = `${ACTIVE_PROJECT_COOKIE}=${encodeURIComponent(id)}; ${cookieAttrs()}`;
 }
 
+// Counted when a switch starts, before the new project's data loads.
+let switches = 0;
+
+export function projectSwitches(): number {
+	return switches;
+}
+
+// The previous project's list query (?page=, ?status=, …) would empty the new one's list.
+// Organizations are the tenant's, not a project's: their query stays.
+// No input until the switch lands: a press meanwhile would build on the previous
+// project's state or cancel the goto.
+export async function switchProject(id: string): Promise<void> {
+	document.body.inert = true;
+	try {
+		await setActiveProject(id);
+		if (page.url.pathname === '/organizations') return;
+		await goto(page.url.pathname, { replaceState: true, keepFocus: true, noScroll: true });
+	} finally {
+		document.body.inert = false;
+	}
+}
+
 export async function setActiveProject(id: string | null): Promise<void> {
 	if (!browser) return;
+	switches += 1;
 	if (id) {
 		rememberActiveProject(id);
 	} else {

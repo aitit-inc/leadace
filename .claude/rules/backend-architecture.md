@@ -226,9 +226,7 @@ Migrations are generated from `backend/src/db/schema.ts`
 ## Testing
 
 Vitest, co-located `src/**/<name>.test.ts`. What is tested is set in
-`CLAUDE.md` § Testing; a unit test earns its place where a mistake has real
-consequences (mis-send, quota bypass, dedup miss, wrong status, billing error,
-token forgery), security predicates included. Each suite stays small:
+`CLAUDE.md` § Testing, security predicates included. Each suite stays small:
 representative, boundary, a failure case or two.
 
 - Not tested either: service orchestration, trivial passthroughs, prompt

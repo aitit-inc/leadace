@@ -97,6 +97,17 @@ with the reason next to the control.
   `data` is replaced: a reload must not wipe what the person typed
   (`routes/(app)/inquiry-settings/+page.svelte`).
 
+## Testing
+
+Vitest, co-located `src/**/<name>.test.ts`. What is tested is set in
+`CLAUDE.md` § Testing.
+
+- Not unit-tested: presentation (the label, icon or wording picked for a
+  value), loaders and the `$lib/api/` clients.
+- The suite runs plain TypeScript (`vitest.config.ts` has no SvelteKit
+  plugin): a module under test, and every module it imports, takes only types
+  from `$lib/`, `$app` and `$env`, and no Svelte component.
+
 ## Auth flow invariants
 
 - Server-side `getSession()` returns the unverified cookie payload.

@@ -4,9 +4,10 @@
     pageSize: number;
     total: number;
     onChange: (page: number) => void;
+    disabled?: boolean;
   };
 
-  let { page, pageSize, total, onChange }: Props = $props();
+  let { page, pageSize, total, onChange, disabled = false }: Props = $props();
 
   let totalPages = $derived(Math.max(1, Math.ceil(total / pageSize)));
   let firstShown = $derived(total === 0 ? 0 : (page - 1) * pageSize + 1);
@@ -23,7 +24,7 @@
     <div class="flex items-center gap-2">
       <button
         type="button"
-        disabled={!canPrev}
+        disabled={disabled || !canPrev}
         onclick={() => onChange(page - 1)}
         class="btn btn-secondary btn-sm"
       >
@@ -34,7 +35,7 @@
       </span>
       <button
         type="button"
-        disabled={!canNext}
+        disabled={disabled || !canNext}
         onclick={() => onChange(page + 1)}
         class="btn btn-secondary btn-sm"
       >

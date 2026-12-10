@@ -1,4 +1,5 @@
 import { and, asc, count, countDistinct, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, max, ne, not, notInArray, sql, sum, type AnyColumn, type SQL } from 'drizzle-orm'
+import { z } from 'zod'
 import {
   discoveryStrategies,
   INQUIRY_OUTCOMES,
@@ -34,8 +35,9 @@ import type { ChannelFineStat, TargetingAxisStat, TargetingStats } from '../../d
 import type { TickEvidence } from '../../domain/loop/decide'
 import type { ArmStat } from '../../domain/loop/bandit'
 import type { FramePeriod } from '../../domain/loop/frame'
+import { firstContactStats, type FirstContactStats, type FirstContactWindow } from '../../domain/loop/first-contact'
 import { buildActivityDays, type ActivityDay, type HistoryOutcomes } from '../../domain/history'
-import type { PagesJsonOp, ToolLoopOp } from '../llm/routes'
+import type { JsonOp, PagesJsonOp, ToolLoopOp } from '../llm/routes'
 import { loadLeverConfig, loadProjectOutboundAllowlist } from '../project-settings'
 import { ok, type ServiceResult } from '../result'
 import { resolveProject } from '../projects'
@@ -279,6 +281,40 @@ export type ProjectStatsResult = {
     settledSent: number
   }
   dailyActivity: DailyActivity[]
+  firstContact?: FirstContactStats
+}
+
+export const statsQuerySchema = z
+  .object({
+    fromDaysAgo: z.coerce.number().int().min(1).max(3650).optional(),
+    toDaysAgo: z.coerce.number().int().min(0).max(3650).optional(),
+  })
+  .strict()
+  .refine((q) => (q.fromDaysAgo === undefined) === (q.toDaysAgo === undefined), 'fromDaysAgo and toDaysAgo go together')
+  .refine((q) => q.fromDaysAgo === undefined || q.toDaysAgo === undefined || q.toDaysAgo < q.fromDaysAgo, 'toDaysAgo must be less than fromDaysAgo')
+  .transform((q): FirstContactWindow | null =>
+    q.fromDaysAgo === undefined || q.toDaysAgo === undefined ? null : { fromDaysAgo: q.fromDaysAgo, toDaysAgo: q.toDaysAgo })
+
+// From the project's first send on: a prospect reached before the window is no first contact in it.
+async function firstContactOf(db: Db, projectId: ProjectId, window: FirstContactWindow, now: Date): Promise<FirstContactStats> {
+  const [sends, replied] = await Promise.all([
+    db.select({
+      prospectId: outreachLogs.prospectId,
+      sentAt: outreachLogs.sentAt,
+      channel: outreachLogs.channel,
+      variantId: outreachLogs.variantId,
+      strategy: prospects.discoveryStrategy,
+      origin: prospects.origin,
+    })
+      .from(outreachLogs)
+      .innerJoin(prospects, eq(prospects.id, outreachLogs.prospectId))
+      .where(sentBy(projectId, lt(outreachLogs.sentAt, new Date(now.getTime() - window.toDaysAgo * DAY_MS)))),
+    db.selectDistinct({ prospectId: outreachLogs.prospectId })
+      .from(outreachLogs)
+      .innerJoin(responses, eq(responses.outreachLogId, outreachLogs.id))
+      .where(sentBy(projectId, notInArray(responses.responseType, [...NON_COUNTABLE_RESPONSE_TYPES]))),
+  ])
+  return firstContactStats(sends, new Set(replied.map((r) => r.prospectId)), window, now)
 }
 
 // The stats count sends old enough for every reply to have arrived.
@@ -321,6 +357,7 @@ export async function getProjectStats(
   db: Db,
   tenantId: TenantId,
   projectRef: ProjectRef,
+  firstContactWindow: FirstContactWindow | null,
 ): Promise<ServiceResult<ProjectStatsResult>> {
   const resolved = await resolveProject(db, tenantId, projectRef)
   if (!resolved.ok) return resolved
@@ -447,6 +484,7 @@ export async function getProjectStats(
     reactedSends(db, projectId, undefined),
     reactedSends(db, projectId, mature),
   ])
+  const firstContact = firstContactWindow === null ? undefined : await firstContactOf(db, projectId, firstContactWindow, new Date())
 
   const totalSent = sentCounts?.totalSent ?? 0
   const settledSent = sentCounts?.settledSent ?? 0
@@ -560,6 +598,7 @@ export async function getProjectStats(
       settledSent,
     },
     dailyActivity,
+    firstContact,
   })
 }
 
@@ -636,7 +675,7 @@ export const DISCOVERY_WINDOW_DAYS = 14
 const REPLIED_SENDS_SHOWN = 30
 const EVIDENCE_TEXT_CHARS = 1500
 const SUFFICIENT_TRIALS = 30
-const DISCOVERY_OPS = ['discover.search', 'enrich.judge', 'enrich.evidence', 'enrich.site', 'enrich.pages'] satisfies (ToolLoopOp | PagesJsonOp)[]
+const DISCOVERY_OPS = ['discover.search', 'discover.map', 'enrich.judge', 'enrich.evidence', 'enrich.site', 'enrich.pages'] satisfies (ToolLoopOp | PagesJsonOp | JsonOp)[]
 
 export async function getProposeEvidence(db: Db, projectId: ProjectId, config: LeverConfig, now: Date = new Date()): Promise<ProposeEvidence> {
   const start = await frameStart(db, projectId)

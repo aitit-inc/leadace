@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ApiError } from '$lib/api';
   import { markResponseAnswered, saveAnswer, sendAnswer } from '$lib/api/responses';
   import type { ResponseRecord } from '$lib/types/responses';
@@ -13,7 +14,7 @@
   // A refresh after another reply's answer changed hands every reply a new
   // object: only a change of this answer's stored text may replace what is typed.
   const stored = $derived(response.answerEmail?.body ?? '');
-  let body = $state('');
+  let body = $state(untrack(() => stored));
   $effect.pre(() => {
     body = stored;
   });

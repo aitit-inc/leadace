@@ -2108,13 +2108,22 @@ export function buildToolRegistry(): ToolDef[] {
 
   defineTool(
     'get_eval_data',
-    'Evaluation statistics for a project: kpi (mature sends with positive / interested counts and rates), response rates, channel performance, sentiment breakdown, discoveryStrategyResponseRate (per discovery strategy; reply metrics count mature sends only while its bounce metrics span all sends — the early source-quality read; the null bucket is prospects without recorded provenance), targeting observation axes (industryResponseRate by coarse bucket / sizeResponseRate by employee band / countryResponseRate — these also count mature sends only, older than the reply-maturity window), inquiry-landing outcome counts, respondedMessages, and a data-sufficiency check. Each rate bucket has positive / positiveRate and interested / interestedRate (each send counted once, by its strongest reaction; interested includes positive) beside the reply rate responses / rate (rejections included, bounces/auto-replies excluded); per-bucket bounces + bounceRate are a threaded-only lower bound.',
-    { projectId: z.string().min(1).describe('Project name or ID') },
-    async ({ projectId }, ctx) => {
-      const { ok, data } = await ctx.callApi('GET', `/projects/${encodeURIComponent(projectId)}/stats`, null)
+    'Evaluation statistics for a project: kpi (mature sends with positive / interested counts and rates), response rates, channel performance, sentiment breakdown, discoveryStrategyResponseRate (per discovery strategy; reply metrics count mature sends only while its bounce metrics span all sends — the early source-quality read; the null bucket is prospects without recorded provenance), targeting observation axes (industryResponseRate by coarse bucket / sizeResponseRate by employee band / countryResponseRate — these also count mature sends only, older than the reply-maturity window), inquiry-landing outcome counts, respondedMessages, and a data-sufficiency check. Each rate bucket has positive / positiveRate and interested / interestedRate (each send counted once, by its strongest reaction; interested includes positive) beside the reply rate responses / rate (rejections included, bounces/auto-replies excluded); per-bucket bounces + bounceRate are a threaded-only lower bound. Given fromDaysAgo and toDaysAgo, also firstContact: the prospects whose first contact was an email sent in that window, each counted once by whether any send to them drew a reply, in total and by the variant, discovery strategy and origin of that email.',
+    {
+      projectId: z.string().min(1).describe('Project name or ID'),
+      fromDaysAgo: z.number().int().min(1).max(3650).optional().describe('Window start, days ago; with toDaysAgo'),
+      toDaysAgo: z.number().int().min(0).max(3650).optional().describe('Window end, days ago, less than fromDaysAgo'),
+    },
+    async ({ projectId, fromDaysAgo, toDaysAgo }, ctx) => {
+      const params = new URLSearchParams()
+      if (fromDaysAgo !== undefined) params.set('fromDaysAgo', String(fromDaysAgo))
+      if (toDaysAgo !== undefined) params.set('toDaysAgo', String(toDaysAgo))
+      const qs = params.size > 0 ? `?${params.toString()}` : ''
+      const { ok, data } = await ctx.callApi('GET', `/projects/${encodeURIComponent(projectId)}/stats${qs}`, null)
       if (!ok) {
-        const err = data as { error: string }
-        return { content: [{ type: 'text' as const, text: `Error: ${err.error}` }], isError: true }
+        const e = data as { error: string; detail?: unknown }
+        const detail = typeof e.detail === 'string' ? e.detail : e.detail ? JSON.stringify(e.detail) : ''
+        return { content: [{ type: 'text' as const, text: `Error: ${e.error}${detail ? `: ${detail}` : ''}` }], isError: true }
       }
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],

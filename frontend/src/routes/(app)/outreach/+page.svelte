@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { page } from '$app/state';
+  import { listLoadPending, pendingListQuery } from '$lib/list-query';
   import type { FunnelStageFilter, InquiryOutcome, OutreachStatus } from '$lib/types/outreach';
   import ChannelBadge from '$lib/components/ChannelBadge.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
@@ -32,17 +32,15 @@
     expandedId = null;
   });
 
-  function updateUrl(next: { stage?: string; period?: string; page?: number }) {
-    const sp = new URLSearchParams(page.url.searchParams);
-    const stage = next.stage ?? filterStage;
-    const period = next.period ?? filterPeriod;
-    const nextPage = next.page ?? data.page;
-
-    if (stage) sp.set('stage', stage);
-    else sp.delete('stage');
-    if (period) sp.set('period', period);
-    else sp.delete('period');
-    if (next.page !== undefined && nextPage > 1) sp.set('page', String(nextPage));
+  function updateUrl(next: { stage?: string; period?: string; page: number }) {
+    const sp = pendingListQuery();
+    for (const key of ['stage', 'period'] as const) {
+      const value = next[key];
+      if (value === undefined) continue;
+      if (value) sp.set(key, value);
+      else sp.delete(key);
+    }
+    if (next.page > 1) sp.set('page', String(next.page));
     else sp.delete('page');
 
     const qs = sp.toString();
@@ -236,5 +234,5 @@
       {/each}
     </div>
   </div>
-  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} />
+  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} disabled={listLoadPending()} />
 {/if}

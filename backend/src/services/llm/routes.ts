@@ -1,18 +1,20 @@
 import type { OpenAIRoute } from './openai'
 
-export type JsonOp = 'draft' | 'evaluate' | 'journal' | 'reply-classify' | 'reply-domain-match' | 'answer-draft'
+export type JsonOp = 'draft' | 'evaluate' | 'journal' | 'reply-classify' | 'reply-domain-match' | 'answer-draft' | 'discover.map'
 export type PagesJsonOp = 'enrich.site' | 'enrich.pages' | 'enrich.judge' | 'enrich.events' | 'enrich.events.pages'
 export type GroundedTextOp = 'strategy-draft.competitors'
 export type FollowUpJsonOp = 'strategy-draft.competitors.extract'
 export type ToolLoopOp = 'discover.search' | 'enrich.evidence' | 'enrich.contact'
 
 export const OPENAI_ROUTES: Record<JsonOp | PagesJsonOp | GroundedTextOp | FollowUpJsonOp | ToolLoopOp | 'chat', OpenAIRoute> = {
-  // The timeout is one turn's; the whole pass must fit one step (jobs/stages.ts
-  // STEP_RETRY): measured passes took 8–25 minutes with their judging, the
-  // search alone 7 on a local run (#1081). A report of 54 candidates ran past
-  // 32k output tokens. It skips flex: the bill is mostly per search call,
-  // which flex does not halve.
+  // The timeout is one turn's. A search of 16 tool calls took 57–95 seconds
+  // whole (#1238, 2026-12-09). A report of 54 candidates ran past 32k output
+  // tokens (#1081). It skips flex: the bill is mostly per search call, which
+  // flex does not halve.
   'discover.search': { model: 'gpt-6-luna', timeoutMs: 300_000, flexTimeoutMs: null, maxOutputTokens: 49_152 },
+  // Ten rewrites answered in 6–11 seconds with 536–968 output tokens (#1238,
+  // 2026-12-09). The job's next pass waits on it, so it skips flex.
+  'discover.map': { model: 'gpt-6-luna', timeoutMs: 60_000, flexTimeoutMs: null, maxOutputTokens: 8_192 },
   draft: { model: 'gpt-6-luna', timeoutMs: 120_000, flexTimeoutMs: 60_000, maxOutputTokens: 8_192 },
   // Flex answered in 85–104 s with the strategy rewritten (2026-09-19).
   evaluate: { model: 'gpt-6-luna', timeoutMs: 240_000, flexTimeoutMs: 180_000, maxOutputTokens: 32_768 },

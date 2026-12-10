@@ -1,6 +1,9 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { page } from '$app/state';
+  import { navigating, page } from '$app/state';
+  import { untrack } from 'svelte';
+  import { projectSwitches } from '$lib/active-project';
+  import { listLoadPending, pendingListQuery } from '$lib/list-query';
   import { channelLabel } from '$lib/contact-channels';
   import StatusBadge from '$lib/components/StatusBadge.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
@@ -16,12 +19,24 @@
   let expandedId = $state<number | null>(null);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Filters are URL-driven — `data.filters` is the source of truth; no parallel
-  // $state mirror, so back / direct-link navigation and in-page edits stay in sync.
+  // Filters are URL-driven — `data.filters` is the source of truth, so back /
+  // direct-link navigation and in-page edits stay in sync. Only the search box
+  // keeps its own text, below.
   let filterStatus = $derived<string>(data.filters.status ?? '');
   let filterPriority = $derived<string>(String(data.filters.priority));
   let filterQ = $derived<string>(data.filters.q ?? '');
   let filterGroup = $derived<ProspectGroup>(data.filters.group);
+
+  // A load of the q this page pushed lags the typing; only a q from elsewhere
+  // (back, a link, another project) replaces the box's text.
+  let queryText = $state(untrack(() => filterQ));
+  let pushedQ: string | null = null;
+  const projectId = $derived(data.activeProjectId);
+  $effect.pre(() => {
+    void projectId;
+    if (filterQ !== pushedQ) queryText = filterQ;
+    pushedQ = null;
+  });
 
   const GROUP_LABELS: Record<ProspectGroup, string> = {
     ace: 'Ace contacts',
@@ -30,23 +45,30 @@
     out: 'Not a target',
   };
 
-  function updateUrl(next: { status?: string; priority?: string; q?: string; group?: ProspectGroup; page?: number }) {
-    const sp = new URLSearchParams(page.url.searchParams);
-    const status = next.status ?? filterStatus;
-    const priority = next.priority ?? filterPriority;
-    const q = next.q ?? filterQ;
-    const group = next.group ?? filterGroup;
-    const nextPage = next.page ?? data.page;
+  // Every navigation carries what the box holds, so a filter pressed before the
+  // search's timer fires keeps both.
+  function updateUrl(next: { status?: string; priority?: string; group?: ProspectGroup; page: number }) {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const q = queryText.trim();
+    pushedQ = q;
+    const sp = pendingListQuery();
+    const nextPage = q === (sp.get('q') ?? '') ? next.page : 1;
 
-    if (status) sp.set('status', status);
-    else sp.delete('status');
-    if (priority) sp.set('priority', priority);
-    else sp.delete('priority');
+    if (next.status !== undefined) {
+      if (next.status) sp.set('status', next.status);
+      else sp.delete('status');
+    }
+    if (next.priority !== undefined) {
+      if (next.priority) sp.set('priority', next.priority);
+      else sp.delete('priority');
+    }
     if (q) sp.set('q', q);
     else sp.delete('q');
-    if (group !== 'ace') sp.set('group', group);
-    else sp.delete('group');
-    if (next.page !== undefined && nextPage > 1) sp.set('page', String(nextPage));
+    if (next.group !== undefined) {
+      if (next.group !== 'ace') sp.set('group', next.group);
+      else sp.delete('group');
+    }
+    if (nextPage > 1) sp.set('page', String(nextPage));
     else sp.delete('page');
 
     const qs = sp.toString();
@@ -59,10 +81,16 @@
   function onPriorityChange(e: Event) {
     updateUrl({ priority: (e.currentTarget as HTMLSelectElement).value, page: 1 });
   }
-  function onQueryInput(e: Event) {
-    const next = (e.currentTarget as HTMLInputElement).value.trim();
+  function onQueryInput() {
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => updateUrl({ q: next, page: 1 }), 400);
+    const typedUnder = projectSwitches();
+    debounceTimer = setTimeout(() => {
+      // A navigation away from this page is under way: pushing now would cancel it.
+      if (navigating.to && navigating.to.url.pathname !== page.url.pathname) return;
+      // A project switch drops the query this was typed under.
+      if (projectSwitches() !== typedUnder) return;
+      updateUrl({ page: 1 });
+    }, 400);
   }
   function onPageChange(n: number) {
     updateUrl({ page: n });
@@ -96,7 +124,7 @@
 <div class="flex flex-wrap items-center gap-3 mb-4">
   <input
     type="text"
-    value={filterQ}
+    bind:value={queryText}
     oninput={onQueryInput}
     placeholder="Search by name, contact, or domain"
     class="field md:w-80"
@@ -184,5 +212,5 @@
       {/each}
     </div>
   </div>
-  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} />
+  <Pagination page={data.page} pageSize={PAGE_SIZE} total={data.total} onChange={onPageChange} disabled={listLoadPending()} />
 {/if}

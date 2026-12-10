@@ -9,6 +9,16 @@ export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number]
 // ingest's and the inquiry page's to announce and an insight the daily cycle's.
 export const AGENT_NOTIFICATION_CATEGORIES = ['general', 'cron'] as const satisfies readonly NotificationCategory[]
 
+// Whether a notice reaches the person by email, and what stops it when it
+// does not. It goes out from the owner's own Gmail.
+export type NoticeEmail = 'arrives' | 'switched_off' | 'gmail_not_connected' | 'gmail_revoked'
+
+export function noticeEmail(input: { switchOn: boolean; gmail: 'connected' | 'revoked' | 'none' }): NoticeEmail {
+  if (!input.switchOn) return 'switched_off'
+  if (input.gmail === 'none') return 'gmail_not_connected'
+  return input.gmail === 'revoked' ? 'gmail_revoked' : 'arrives'
+}
+
 // The bell shows this many; older ones are dropped.
 export const NOTIFICATIONS_KEPT = 30
 

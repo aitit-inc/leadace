@@ -673,9 +673,10 @@ runs.
 | --- | --- |
 | `npm run typecheck` / `npm test` (backend), `npm run check` / `npm test` (frontend) | `./e2e/setup.sh`, `./e2e/smoke.sh` — the MCP OAuth dance needs Google sign-in in a browser |
 | `make dev` — Supabase, both Workers, the frontend | the real-Gmail leg of `regression-outbound.sh` — no connected `sending_identities` row |
-| `./e2e/regression-all.sh` | attaching an image to a PR — GitHub's upload has no API, only its signed-in web page |
+| `./e2e/regression-all.sh` | attaching an image to a PR — GitHub's upload has no API, only its signed-in web page, and the session's GitHub proxy refuses to create a release |
 | `./e2e/cloud-edition-up.sh` + `./e2e/regression-cloud-all.sh` | anything driving a real Google / Gmail / Stripe account |
-| `npm run ui -- shot <scenario>` (frontend; `record` is untried) | |
+| `npm run ui -- shot <scenario>` (frontend; `record` is untried), and a private artifact page that shows the shots | |
+| skill `eval-gate`, when its dataset repository is attached to the session and network access is `Full` | |
 
 ### Configure the environment once
 
@@ -689,10 +690,17 @@ At [claude.ai/code](https://claude.ai/code), open the environment selector →
 - **Network access**: `Custom`, with the default package-manager list included,
   plus `dns.google` — the deliverability check resolves MX records over
   DNS-over-HTTPS and nothing in the default list covers it. Gmail is already
-  covered by `*.googleapis.com`.
+  covered by `*.googleapis.com`. The send gate check needs `Full` instead: a
+  replay fetches the pages its snapshot lacks from the sites themselves, and
+  one the proxy refuses is recorded as unreadable.
+- **Network secrets** (optional): the OpenAI key, for `api.openai.com`. A
+  proxy outside the VM adds it to requests that leave through `HTTPS_PROXY`, so
+  the key never enters the VM. `curl` leaves that way, and Node does with
+  `NODE_USE_ENV_PROXY=1`.
 - **Environment variables** (`.env` format, optional): `OPENAI_API_KEY`,
   `EMAILABLE_API_KEY`. The curl suites need neither; the hosted pipeline stages
-  need OpenAI. Anyone who uses the environment can read these, so keep
+  on the local stack need OpenAI from here, since the Workers do not get the
+  network secret. Anyone who uses the environment can read these, so keep
   production keys out.
 
 ### Per session

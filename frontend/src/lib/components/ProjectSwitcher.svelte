@@ -1,9 +1,7 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
-  import { page } from '$app/state';
-  import { setActiveProject } from '$lib/active-project';
+  import { switchProject } from '$lib/active-project';
   import type { Project } from '$lib/types/projects';
-  import { ChevronDown, Check, Plus } from '@lucide/svelte';
+  import { ChevronDown, Check, Loader2, Plus } from '@lucide/svelte';
   import ProjectCreateDialog from './ProjectCreateDialog.svelte';
 
   let {
@@ -13,6 +11,7 @@
 
   let showCreate = $state(false);
   let open = $state(false);
+  let switching = $state(false);
   let buttonEl: HTMLButtonElement | null = $state(null);
   let menuEl: HTMLDivElement | null = $state(null);
 
@@ -29,11 +28,12 @@
   async function selectProject(id: string) {
     close();
     if (id === activeProjectId) return;
-    await setActiveProject(id);
-    // Drop list-page-local query state (?page=, ?status=, etc.) on project
-    // switch — those filters belong to the previous project and would
-    // otherwise land us on an empty page in the new one.
-    void goto(page.url.pathname, { replaceState: true, keepFocus: true, noScroll: true });
+    switching = true;
+    try {
+      await switchProject(id);
+    } finally {
+      switching = false;
+    }
   }
 
   function openCreate() {
@@ -80,7 +80,11 @@
       class="flex max-w-full items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold text-text transition-colors hover:bg-surface-2"
     >
       <span class="truncate">{activeProject?.name ?? 'Select project'}</span>
-      <ChevronDown size={16} class="shrink-0 text-text-muted" />
+      {#if switching}
+        <Loader2 size={16} class="shrink-0 animate-spin text-text-muted" />
+      {:else}
+        <ChevronDown size={16} class="shrink-0 text-text-muted" />
+      {/if}
     </button>
   {/if}
 

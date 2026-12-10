@@ -654,8 +654,6 @@ function toProspectInput(e: Enriched): BatchInput['prospects'][number] | null {
 
 export type EnrichOutput = { log: JobLogEntry[]; withEmail: number }
 
-const CONCURRENCY = 4
-
 function skippedLine(name: string, reason: string): JobLogEntry {
   return { kind: 'prospect', name, outcome: 'skipped', reason }
 }
@@ -686,6 +684,8 @@ export async function runEnrich(
   env: HostedEnv,
   projectId: ProjectId,
   input: DiscoverCandidate[],
+  // How many more prospects the count asked for takes; null registers every one found.
+  room: number | null,
   checkpoint: Checkpoint,
   progress: ProgressFn = noProgress,
 ): Promise<ServiceResult<EnrichOutput>> {
@@ -699,14 +699,10 @@ export async function runEnrich(
     return ok({ log: [...staleLines, ...candidates.map((c) => skippedLine(c.name, 'plan_limit'))], withEmail: 0 })
   }
 
-  const enriched: Enriched[] = []
-  for (let i = 0; i < candidates.length; i += CONCURRENCY) {
-    const slice = candidates.slice(i, i + CONCURRENCY)
-    enriched.push(...(await Promise.all(slice.map((c, k) => checkpoint(`read:${i + k}`, async () => {
-      await progress('reading sites', i, candidates.length)
-      return ok(await enrichCandidate(env, c, await withDb((db) => readContext(db, tenantId, projectId))))
-    })))))
-  }
+  const enriched = await Promise.all(candidates.map((c, k) => checkpoint(`read:${k}`, async () => {
+    await progress('reading sites', 0, candidates.length)
+    return ok(await enrichCandidate(env, c, await withDb((db) => readContext(db, tenantId, projectId))))
+  })))
 
   return ok(await checkpoint('register', async (): Promise<ServiceResult<EnrichOutput>> => {
     await progress('registering', candidates.length, candidates.length)
@@ -746,12 +742,19 @@ export async function runEnrich(
     }
     console.log({ message: '[enrich] read', candidates: enriched.length, ...reasons, judgments, stale_shape: stale.length, no_solicitation_notice: enriched.filter((e) => e.noSolicitation).length })
     const emailsToVerify: string[] = []
+    let left = room
+    let withEmail = 0
     for (const { found, rows } of groups.values()) {
       const reasonOf = new Map(rows.map((r) => [r.input.name, r.reason]))
+      const counted = found.verdict === 'billable'
       for (let i = 0; i < rows.length; i += 100) {
         const prospects = rows.slice(i, i + 100).map((r) => r.input)
-        const result = await withDb((db) => runWithRls(db, tenantId, (tx) => batchRegister(tx, tenantId, editionOf(env), { projectId, prospects }, { origin: 'found', ...found })))
+        const result = await withDb((db) => runWithRls(db, tenantId, (tx) => batchRegister(tx, tenantId, editionOf(env), { projectId, prospects }, { origin: 'found', room: counted ? left : null, ...found })))
         if (!result.ok) return result
+        if (counted) {
+          if (left !== null) left -= result.value.registered.length
+          withEmail += result.value.emailsToVerify.length
+        }
         log.push(
           ...result.value.registered.map((p): JobLogEntry => {
             const reason = reasonOf.get(p.name)
@@ -767,24 +770,25 @@ export async function runEnrich(
       // longer open to a re-judge, so its pages would never be recorded. One
       // whose new judgment did not land keeps its pages unread.
       const result = await withDb((db) => runWithRls(db, tenantId, async (tx) => {
-        const applied = await applyRejudged(tx, tenantId, editionOf(env), projectId, rejudged)
+        const applied = await applyRejudged(tx, tenantId, editionOf(env), projectId, rejudged, left)
         if (applied.ok) await recordEvidence(tx, tenantId, projectId, rejudged.filter((r) => !applied.value.skipped.has(r.prospectId)).map((r) => r.judged))
         return applied
       }))
       if (!result.ok) return result
       for (const r of rejudged) {
         const notApplied = result.value.skipped.get(r.prospectId)
+        const registered = notApplied === undefined && r.verdict === 'billable'
         log.push(
-          notApplied !== undefined ? skippedLine(r.input.name, notApplied)
-            : r.verdict === 'billable' ? { kind: 'prospect', name: r.input.name, outcome: 'registered', prospectId: r.prospectId }
-            : skippedLine(r.input.name, r.reason ?? 'unqualified'),
+          registered ? { kind: 'prospect', name: r.input.name, outcome: 'registered', prospectId: r.prospectId }
+            : skippedLine(r.input.name, notApplied ?? r.reason ?? 'unqualified'),
         )
+        if (registered && r.input.email && !r.input.emailNoSolicitation) withEmail++
       }
       emailsToVerify.push(...result.value.emailsToVerify)
     }
     if (judged.length > 0) await withDb((db) => runWithRls(db, tenantId, (tx) => recordEvidence(tx, tenantId, projectId, judged)))
     await kickAutoTopUp(env, tenantId)
     if (emailsToVerify.length > 0) await stampEmailDeliverability(env.DATABASE_URL, tenantId, emailsToVerify)
-    return ok({ log, withEmail: enriched.filter((e) => e.skip === null && e.email !== null && !e.emailNoSolicitation).length })
+    return ok({ log, withEmail })
   }))
 }

@@ -53,7 +53,7 @@ Fix, push, run again. The next round goes to the same reviewers where the sessio
 
 ## Record
 
-In the PR body under 確認・検証したこと: the commit reviewed, the reviewers started (how many, model, effort), the verdict, each finding in one line with what was done about it, each dropped finding with its reason. Each OUTSIDE finding goes on the issue that covers it, or a new one; a session whose own skill does not let it write that issue puts it in its own record. Merge nothing.
+In the PR body under 確認・検証したこと: the commit reviewed, the reviewers started (how many, model, effort), the verdict, each finding in one line with what was done about it, each dropped finding with its reason. Each OUTSIDE finding goes on the issue that covers it, or a new one. Then, after PASS or the third round without one, mark the PR ready for review. Merge nothing.
 
 ## Upkeep
 

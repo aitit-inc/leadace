@@ -11,6 +11,8 @@ The goal is to catch a change that makes more drafts unsendable, or loses good r
 
 The private repository `aitit-inc/lead-ace-eval` holds the data. Clone it beside the main checkout and pull. Run from `backend/`, with `OPENAI_API_KEY` in `.dev.vars`. No access to the repository: say the gate was not run, and stop.
 
+In a cloud session the repository is one attached to the session, and the key is the environment's network secret: `.dev.vars` holds any value in its place, and the scripts run with `NODE_USE_ENV_PROXY=1`, on dependencies installed with the node 24 in `/usr/local/bin` (the image's own node comes first on PATH and fails `npm ci`).
+
 ```bash
 DATA=$(realpath ../../lead-ace-eval/gate-v1)
 ```

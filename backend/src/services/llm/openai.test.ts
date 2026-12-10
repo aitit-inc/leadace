@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import { describe, expect, it } from 'vitest'
-import { citationsOf, providerUnavailable, searchedPagesOf, withoutOpenAITag } from './openai'
+import { citationsOf, flexTimeoutFor, providerUnavailable, searchedPagesOf, withoutOpenAITag } from './openai'
 
 const cite = (url: string, start: number, end: number) => ({ type: 'url_citation' as const, url, title: '', start_index: start, end_index: end })
 
@@ -64,5 +64,17 @@ describe('providerUnavailable', () => {
     expect(providerUnavailable(apiError(400))).toBe(false)
     expect(providerUnavailable(apiError(404))).toBe(false)
     expect(providerUnavailable(new SyntaxError('bad json'))).toBe(false)
+  })
+})
+
+describe('flexTimeoutFor', () => {
+  it('tries flex first for a call nobody waits on', () => {
+    expect(flexTimeoutFor({ flexTimeoutMs: 60_000 }, false)).toBe(60_000)
+  })
+  it('skips flex where a person waits', () => {
+    expect(flexTimeoutFor({ flexTimeoutMs: 60_000 }, true)).toBeNull()
+  })
+  it('skips flex for a route that never uses it', () => {
+    expect(flexTimeoutFor({ flexTimeoutMs: null }, false)).toBeNull()
   })
 })

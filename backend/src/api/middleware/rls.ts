@@ -22,7 +22,7 @@ export const rlsMiddleware = createMiddleware<{ Bindings: Env; Variables: Variab
     c.set('afterCommit', afterCommit)
 
     try {
-      await withPaidCallScope({ databaseUrl: c.env.DATABASE_URL, tenantId }, () => runWithRls(db, tenantId, async (tx) => {
+      await withPaidCallScope({ databaseUrl: c.env.DATABASE_URL, tenantId, personWaits: true }, () => runWithRls(db, tenantId, async (tx) => {
         // Overwrite context with the transaction (same query API as Db)
         c.set('db', tx)
         await next()

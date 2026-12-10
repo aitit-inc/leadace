@@ -8,9 +8,10 @@ import { paidCallCostUsd, type PaidCall } from '../domain/paid-calls'
 
 export type PaidCallFor = { projectId?: ProjectId; jobId?: string; threadId?: string }
 
-// Who the paid calls made under it are for. The call site does not know; the
-// entry point that serves the tenant (a job step, a chat turn, a request) does.
-export type PaidCallScope = PaidCallFor & { databaseUrl: string; tenantId: TenantId }
+// Who the paid calls made under it are for, and whether a person is waiting on
+// them. The call site does not know; the entry point that serves the tenant (a
+// job step, a chat turn, a request) does.
+export type PaidCallScope = PaidCallFor & { databaseUrl: string; tenantId: TenantId; personWaits: boolean }
 const paidCallScope = new AsyncLocalStorage<PaidCallScope>()
 
 // An enclosing scope wins: a chat turn's tool calls re-enter the API in
@@ -19,9 +20,14 @@ export function withPaidCallScope<T>(scope: PaidCallScope, fn: () => Promise<T>)
   return paidCallScope.getStore() ? fn() : paidCallScope.run(scope, fn)
 }
 
-export function currentPaidCallScope(): Partial<Omit<PaidCallScope, 'databaseUrl'>> {
+export function currentPaidCallScope(): Partial<Omit<PaidCallScope, 'databaseUrl' | 'personWaits'>> {
   const { tenantId, projectId, jobId, threadId } = paidCallScope.getStore() ?? {}
   return { tenantId, projectId, jobId, threadId }
+}
+
+// Outside a scope (a script, the eval) nobody is known to wait.
+export function personWaits(): boolean {
+  return paidCallScope.getStore()?.personWaits ?? false
 }
 
 // Read at write time: the agent can set the thread's project mid-turn.

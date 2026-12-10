@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRecentSignal } from './jobs'
+import { isRecentSignal, JOB_ORIGINS, personWaitsOn } from './jobs'
 
 describe('isRecentSignal', () => {
   const now = new Date('2026-09-11T15:00:00Z')
@@ -25,5 +25,11 @@ describe('isRecentSignal', () => {
     expect(isRecentSignal('2026-02-30: Impossible date', may)).toBe(false)
     expect(isRecentSignal('2026-04-31: Impossible date', may)).toBe(false)
     expect(isRecentSignal('2026-04-30: Real date', may)).toBe(true)
+  })
+})
+
+describe('personWaitsOn', () => {
+  it('holds for every job but one a schedule\'s run started', () => {
+    expect(JOB_ORIGINS.filter((origin) => !personWaitsOn(origin))).toEqual(['cron'])
   })
 })

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { page } from '$app/state';
+  import { navigating, page } from '$app/state';
+  import { untrack } from 'svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
   import type { PageProps } from './$types';
@@ -10,25 +11,55 @@
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function pushUrl(nextQ: string, nextPage: number) {
+  // A load of the q this page pushed lags the typing; only a q from elsewhere
+  // (back, a link) replaces the box's text.
+  const urlQ = $derived(data.q);
+  let queryText = $state(untrack(() => urlQ));
+  let pushedQ: string | null = null;
+  $effect.pre(() => {
+    if (urlQ !== pushedQ) queryText = urlQ;
+    pushedQ = null;
+  });
+
+  // Every navigation carries what the box holds, so a page pressed before the
+  // search's timer fires keeps both.
+  let pushes = 0;
+  async function pushUrl(nextPage: number) {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const push = ++pushes;
+    const nextQ = queryText.trim();
+    pushedQ = nextQ;
     const sp = new URLSearchParams(page.url.searchParams);
     if (nextQ) sp.set('q', nextQ);
     else sp.delete('q');
-    if (nextPage > 1) sp.set('page', String(nextPage));
+    if (nextQ === urlQ && nextPage > 1) sp.set('page', String(nextPage));
     else sp.delete('page');
     const qs = sp.toString();
-    void goto(qs ? `?${qs}` : '?', { replaceState: true, keepFocus: true, noScroll: true });
+    await goto(qs ? `?${qs}` : '?', { replaceState: true, keepFocus: true, noScroll: true });
+    // A project switch's reload drops this load while it runs and keeps the
+    // previous URL: the box goes back to what the list shows.
+    if (push === pushes && urlQ !== nextQ) {
+      pushedQ = null;
+      queryText = urlQ;
+    }
   }
 
-  function onQueryInput(e: Event) {
-    const next = (e.currentTarget as HTMLInputElement).value.trim();
+  function onQueryInput() {
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => pushUrl(next, 1), 400);
+    debounceTimer = setTimeout(() => {
+      // A navigation away from this page is under way: pushing now would cancel it.
+      if (navigating.to && navigating.to.url.pathname !== page.url.pathname) return;
+      void pushUrl(1);
+    }, 400);
   }
 
   function onPageChange(n: number) {
-    pushUrl(data.q, n);
+    void pushUrl(n);
   }
+
+  $effect(() => () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+  });
 </script>
 
 <div class="flex items-center justify-between mb-4">
@@ -39,7 +70,7 @@
 <div class="mb-4">
   <input
     type="text"
-    value={data.q}
+    bind:value={queryText}
     oninput={onQueryInput}
     placeholder="Search by name or domain"
     class="field md:w-80"

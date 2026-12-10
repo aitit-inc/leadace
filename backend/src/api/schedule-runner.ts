@@ -72,7 +72,7 @@ async function runOne(env: Env, ctx: ExecutionContext, dispatch: InternalDispatc
   }
 
   let failure: string | null = null
-  await withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: schedule.tenantId, threadId }, async () => {
+  await withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: schedule.tenantId, threadId, personWaits: false }, async () => {
     for await (const event of runChatTurn(deps, threadId, { kind: 'instruction', message: instruction })) {
       if (event.type === 'error') failure = event.message
     }

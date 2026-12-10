@@ -56,13 +56,28 @@ what production pays per prospect it bills, and whether that holds as passes
 pile up. It exists because this harness's precision, measured on the targets
 it was tuned on, picked a model that halved supply (#791).
 
-- A pass is production's: one search over the whole Target on the map the
-  pass started with (`searchOnce`, its check_known answered from every domain
-  earlier passes registered), deduped against those domains, enriched on the
-  email channel alone (a new
-  project's default). Billable is `verdictOf` as production bills it; each
+- A pass is production's: its searches side by side over the whole Target on
+  the map the pass started with (`laneStarts`, `searchOnce`, its check_known
+  answered from what the target holds: every domain earlier passes registered
+  and, with a seed, the project's own), the map rewritten from their notes
+  (`rewriteMap`), deduped against those domains, enriched on the email channel
+  alone (a new project's default). Every candidate is judged: production stops
+  at the count a job asks for, and a pass here asks for none. Billable is `verdictOf` as production bills it; each
   billable prospect pays one address verification. Cost is `paidCallCostUsd`,
   the table `paid_calls` bills with, so the number reads beside production's.
+- Where the passes begin: a target with a `seed.json` begins where a
+  production project stood when `seed.ts` read it: its map, the closed
+  strategies its search is shown, and what it holds. A held organization is
+  judged again where production would (`prospectToRejudge`), once, and counts
+  as billable on its verdict alone: production charges it only if discovery
+  found it, nothing was charged for it, and no contact on file reached it on
+  the project's channels. Not carried: the project's outbound channels (enrich
+  reads email alone), the person's wrong-prospect reviews, and the tenant's
+  do-not-contact organizations outside the project.
+  Without a seed the project is new. A fresh market yields under any search;
+  the searches differ only once it has been mined (#1081, 2026-11-08).
+- Time is the search's, and the wall time of the enrich phase at production's
+  concurrency. Neither includes what a Workflow adds between steps.
 - Fit is judged blind. `judge` pools the billable prospects of every arm; the
   judge gets the domain, its snapshot and the frozen spec, never the arm or
   the candidate's claims. `audit` draws one in ten for a person to re-judge,
@@ -72,7 +87,9 @@ it was tuned on, picked a model that halved supply (#791).
 Arms: `prod` is production as it is. The #819 comparison ran two more,
 `gather` and `gather2` (PR #821); `gather` won and became production on
 2026-09-27, so `cycle.prod/` directories written before then hold the search
-that judged as it went. Compare against them in a fresh target directory.
+that judged as it went. On 2026-12-09 the one search of 70 tool calls became
+six of 16 side by side (#1238): directories written before then hold the one
+search. Compare against either in a fresh target directory.
 
 ### Targets
 
@@ -127,16 +144,17 @@ npx tsc --noEmit -p eval
 # read out of production (read-only, one tenant)
 npx tsx --env-file=.env.production eval/supply.ts   --tenant <id> [--project <id>] --out <dir>
 npx tsx --env-file=.env.production eval/learning.ts --tenant <id> [--project <id>] --out <dir>
+npx tsx --env-file=.env.production eval/seed.ts <target> --tenant <id> --project <id>   # spec.json + seed.json for cycle.ts
 ```
 
 `supply.ts` answers how long a discovery strategy keeps yielding; `learning.ts`
 counts every signal a send came back with, including the ones the reward
 function weights at zero.
 
-`collect` runs the production searcher (`searchOnce`, `discover.search` as
-`services/llm/routes.ts` configures it) and spends what a production pass
-spends. Runs collected before the searcher replaced search + extraction
-(2026-11-09) hold one pass per strategy.
+`collect` runs the production searchers (`laneStarts`, `searchOnce`,
+`discover.search` as `services/llm/routes.ts` configures it) and spends what a
+production pass spends. Runs collected before the searcher replaced search +
+extraction (2026-11-09) hold one pass per strategy.
 
 Every command takes `--provider gemini|openai` (default `openai`). `collect`
 only runs `openai`, what production runs; `gemini` names the runs collected
@@ -162,7 +180,8 @@ page text stay on the machine that built them.
 
 | File | Written by | What it is |
 | --- | --- | --- |
-| `spec.json` | hand | The frozen input: `business`, `salesStrategy`, `targetCountries`, `strategies[]`, and the `frozenAt` date every later run is scored against |
+| `spec.json` | hand, or `seed.ts` | The frozen input: `business`, `salesStrategy`, `targetCountries`, `strategies[]`, and the `frozenAt` date every later run is scored against |
+| `seed.json` | `seed.ts` | For `cycle.ts`: the map, closed strategies and holdings of the production project the target was read from |
 | `candidates.json` | `collect` | What discover returned per strategy, with the search text and query count behind it |
 | `snapshots/<domain>.md` | `snapshot` | Front page plus up to 3 linked about / news / careers pages, decoded by the declared charset |
 | `reference.json` | hand | The reference list, each entry carrying `why` it qualifies and `foundVia` which source |
@@ -215,8 +234,8 @@ the page's.
 ## Adding a target
 
 1. Write `spec.json`. For a real project, freeze what its `business` and
-   `sales_strategy` documents said on `frozenAt` — never a cleaned-up version,
-   or precision measures a spec production never ran.
+   `sales_strategy` documents said on `frozenAt` (`seed.ts` does) — never a
+   cleaned-up version, or precision measures a spec production never ran.
 2. `collect`, then `snapshot`.
 3. Build `reference.json` by hand against the same spec, researching sources
    properly rather than repeating the pipeline's searches. Snapshot again to

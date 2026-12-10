@@ -545,7 +545,7 @@ export async function runReplyIngest(db: Db, env: ReplyIngestEnv): Promise<Reply
 
   for (const identity of identities) {
     try {
-      await withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: asTenantId(identity.tenant_id) }, () => ingestIdentity(db, env, identity, summary))
+      await withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: asTenantId(identity.tenant_id), personWaits: false }, () => ingestIdentity(db, env, identity, summary))
     } catch (e) {
       summary.pollErrors++
       const detail = e instanceof Error ? e.message : String(e)

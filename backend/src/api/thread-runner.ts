@@ -152,7 +152,7 @@ export function threadRunner(dispatch: InternalDispatch) {
       const executionCtx: ExecutionContext = { waitUntil: (p) => void background.push(p), passThroughOnException: () => {}, props: {} }
       const tools = buildToolExecutor(this.env, executionCtx, dispatch, { origin: 'chat', userId })
       const deps = { run, signal: this.stop.signal, tenantId: ref.tenantId, userId, env: this.env, tools }
-      await withPaidCallScope({ databaseUrl: this.env.DATABASE_URL, tenantId: ref.tenantId, threadId: ref.threadId }, async () => {
+      await withPaidCallScope({ databaseUrl: this.env.DATABASE_URL, tenantId: ref.tenantId, threadId: ref.threadId, personWaits: true }, async () => {
         for await (const event of runChatTurn(deps, ref.threadId, input)) {
           if (event.type === 'text_delta') this.text += event.text
           else if (event.type === 'message') {

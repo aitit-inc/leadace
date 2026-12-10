@@ -35,6 +35,8 @@ The standard is `CLAUDE.md`, Design Principles and Coding Rules.
 ## Verification
 
 - Is the evidence under 確認・検証したこと the kind the template asks for this change, each with its result?
+- Is what shipped code must keep doing after this change held by a type or a test, as `CLAUDE.md` § Testing asks? A README, a comment or a check run once holds nothing.
+- A test the diff changes or deletes: which requirement did it hold, and what holds it now? If nothing does, where is it decided that the requirement is gone?
 - Does a new test fail on the old code? Does it fail, not pass, when the call it makes errors, or when a request it expects to be refused never got that far? Does it depend on what happens to be in the developer's database?
 
 ## Text

@@ -17,11 +17,14 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { z } from 'zod'
-import { searchOnce, searchPrompt, type MapRows, type Standing } from '../src/services/pipeline/discover'
+import { laneStarts, rewriteMap, searchOnce, searchPrompt, type MapRows, type Standing } from '../src/services/pipeline/discover'
 import { enrichCandidate, foundOf } from '../src/services/pipeline/enrich'
 import { LlmError, type LlmEnv } from '../src/services/llm'
 import { apexDomainOf, parseIndustryVocabulary } from '../src/services/pipeline/context'
+import { prospectStatusEnum } from '../src/db/schema'
+import { JUDGE_WAVE } from '../src/domain/cycle-plan'
 import { discoverCandidateSchema, type DiscoverCandidate } from '../src/domain/jobs'
+import { prospectToRejudge } from '../src/domain/prospect-dedup'
 import { NO_TOKENS, paidCallCostUsd, type PaidCall } from '../src/domain/paid-calls'
 import { utcDateKey } from '../src/domain/time'
 import { envKey, labelsSchema, readJson, snapshotSite, specSchema, targetDir, VERDICTS, writeJson, type Verdict } from './common'
@@ -29,8 +32,6 @@ import { envKey, labelsSchema, readJson, snapshotSite, specSchema, targetDir, VE
 // An arm under test is added beside `prod` (README.md > Arms).
 const ARMS = ['prod'] as const
 type Arm = (typeof ARMS)[number]
-
-const ENRICH_CONCURRENCY = 4
 
 // --- paid calls ------------------------------------------------------------
 
@@ -82,10 +83,15 @@ const VERIFY_USD = paidCallCostUsd({ model: 'emailable', tier: 'default', usage:
 
 const searchRecordSchema = z.object({
   candidates: z.array(discoverCandidateSchema),
-  map: z.string().nullable(),
+  notes: z.string().nullable(),
   unavailable: z.string().nullable(),
   calls: z.array(paidCallSchema),
+  // null: written before time was kept.
+  elapsedMs: z.number().nullable().default(null),
 })
+
+// null: the map stayed as the pass found it.
+const mapRecordSchema = z.object({ map: z.string().nullable(), calls: z.array(paidCallSchema) })
 
 const enrichRecordSchema = z.object({
   domain: z.string(),
@@ -106,11 +112,33 @@ const passRecordSchema = z.object({
   found: z.number().int(),
   unique: z.number().int(),
   fresh: z.array(z.string()),
+  // Held at the start and judged again (prospectToRejudge).
+  rejudged: z.array(z.string()).default([]),
   // Domains production would now hold: every judged candidate registers,
   // whatever its verdict, so a later pass never reads it again.
   registered: z.array(z.string()),
+  // null: a rerun bought only part of the enrich phase, or written before time was kept.
+  enrichWallMs: z.number().nullable().default(null),
 })
 type PassRecord = z.infer<typeof passRecordSchema>
+
+// A production project's map, closed strategies and holdings by domain, written by seed.ts. Absent for a new project.
+const seedSchema = z.object({
+  map: z.string().nullable(),
+  closed: z.array(z.object({ slug: z.string(), approach: z.string() })),
+  held: z.record(
+    z.string(),
+    z.object({
+      prospects: z.array(z.object({ id: z.number(), status: z.enum(prospectStatusEnum.enumValues), doNotContact: z.boolean(), qualified: z.boolean(), hasEmail: z.boolean(), hasContact: z.boolean() })),
+      judgedPages: z.array(z.string()),
+    }),
+  ),
+})
+
+function seedOf(dir: string): z.infer<typeof seedSchema> {
+  const path = resolve(dir, 'seed.json')
+  return existsSync(path) ? readJson(path, seedSchema) : { map: null, closed: [], held: {} }
+}
 
 function armDir(dir: string, arm: Arm): string {
   return resolve(dir, `cycle.${arm}`)
@@ -135,14 +163,24 @@ function completedPasses(dir: string, arm: Arm): PassRecord[] {
 }
 
 function enrichRecords(dir: string, arm: Arm, pass: PassRecord): EnrichRecord[] {
-  return pass.fresh.map((d) => readJson(resolve(passDir(dir, arm, pass.pass), 'enrich', `${d}.json`), enrichRecordSchema))
+  return [...pass.fresh, ...pass.rejudged].map((d) => readJson(resolve(passDir(dir, arm, pass.pass), 'enrich', `${d}.json`), enrichRecordSchema))
 }
 
-function stageCalls(dir: string, arm: Arm, n: number, stage: 'search'): Call[] {
+// Passes run before the searches went side by side (2026-12-09) hold one
+// search file and no map file; before the searcher (2026-11-09), one per
+// strategy, in another shape.
+const searchCostSchema = searchRecordSchema.pick({ calls: true, elapsedMs: true })
+
+function searchRecords(dir: string, arm: Arm, n: number): z.infer<typeof searchCostSchema>[] {
   const at = passDir(dir, arm, n)
   return readdirSync(at)
-    .filter((f) => f.startsWith(`${stage}.`))
-    .flatMap((f) => readJson(resolve(at, f), z.object({ calls: z.array(paidCallSchema) })).calls)
+    .filter((f) => f.startsWith('search.'))
+    .map((f) => readJson(resolve(at, f), searchCostSchema))
+}
+
+function mapCalls(dir: string, arm: Arm, n: number): Call[] {
+  const path = resolve(passDir(dir, arm, n), 'map.json')
+  return existsSync(path) ? readJson(path, mapRecordSchema).calls : []
 }
 
 // --- run -------------------------------------------------------------------
@@ -156,34 +194,53 @@ async function runPass(target: string, arm: Arm, n: number): Promise<void> {
   const env: LlmEnv = { OPENAI_API_KEY: envKey('OPENAI_API_KEY') }
   const industries = parseIndustryVocabulary(readFileSync(resolve(__dirname, '../seed-content/tpl_industries.md'), 'utf8'))
   const today = utcDateKey()
-  const notesAtStart = earlier.at(-1)?.notesAfter ?? null
-  const known = new Set(earlier.flatMap((p) => p.registered))
+  const seed = seedOf(dir)
+  const notesAtStart = earlier.at(-1)?.notesAfter ?? seed.map
+  const judgedEarlier = new Set(earlier.flatMap((p) => p.registered))
+  const known = new Set([...Object.keys(seed.held), ...judgedEarlier])
   const at = passDir(dir, arm, n)
   mkdirSync(resolve(at, 'enrich'), { recursive: true })
   process.stderr.write(`[cycle] ${target} ${arm} pass ${n} — ${known.size} known\n`)
 
   // Each unit lands on disk before the next needs it; a rerun buys only what
   // is missing.
-  const searchPath = resolve(at, 'search.json')
-  let search = existsSync(searchPath) ? readJson(searchPath, searchRecordSchema) : null
-  if (search === null) {
-    const rows: MapRows = { active: spec.strategies.map(({ slug, approach }) => ({ slug, approach })), closed: [], pinned: null }
-    const prompt = searchPrompt({ rows, business: spec.business, salesStrategy: spec.salesStrategy, map: notesAtStart, reviewFeedback: null, targetCountries: spec.targetCountries, industries, today })
-    const standings = async (domains: string[]): Promise<Standing[]> => domains.map((d) => (known.has(d) ? 'held' : 'new'))
+  const rows: MapRows = { active: spec.strategies.map(({ slug, approach }) => ({ slug, approach })), closed: seed.closed, pinned: null }
+  const standings = async (domains: string[]): Promise<Standing[]> => domains.map((d) => (known.has(d) ? 'held' : 'new'))
+  const starts = laneStarts(rows)
+  const searches = await Promise.all(starts.map(async (start, i) => {
+    const path = resolve(at, `search.${i}.json`)
+    if (existsSync(path)) return readJson(path, searchRecordSchema)
+    const prompt = searchPrompt({ rows, business: spec.business, salesStrategy: spec.salesStrategy, map: notesAtStart, reviewFeedback: null, targetCountries: spec.targetCountries, industries, today, lane: { n: i + 1, of: starts.length, start } })
+    const started = Date.now()
     const { value, calls } = await paid(async () => {
       try {
         return { ...(await searchOnce(env, { prompt, rows, industries, standings })), unavailable: null }
       } catch (e) {
         if (!(e instanceof LlmError)) throw e
-        return { candidates: [], map: null, unavailable: e.message }
+        return { candidates: [], notes: null, unavailable: e.message }
       }
     })
-    search = { ...value, calls }
-    writeJson(searchPath, search)
-    process.stderr.write(`[cycle]   search — ${value.unavailable ?? `${value.candidates.length} candidates`}, $${costOf(calls).toFixed(3)}\n`)
+    const record = { ...value, calls, elapsedMs: Date.now() - started }
+    writeJson(path, record)
+    process.stderr.write(`[cycle]   search ${i + 1} — ${value.unavailable ?? `${value.candidates.length} candidates`}, $${costOf(calls).toFixed(3)}\n`)
+    return record
+  }))
+  const added = searches.flatMap((s) => (s.notes ? [s.notes] : []))
+  const mapPath = resolve(at, 'map.json')
+  if (!existsSync(mapPath)) {
+    const { value, calls } = await paid(async () => {
+      if (added.length === 0) return null
+      try {
+        return await rewriteMap(env, { map: notesAtStart, notes: added })
+      } catch (e) {
+        if (!(e instanceof LlmError)) throw e
+        return null
+      }
+    })
+    writeJson(mapPath, { map: value || null, calls })
   }
-  const notes = search.map ?? notesAtStart
-  const found = search.candidates
+  const notes = readJson(mapPath, mapRecordSchema).map ?? notesAtStart
+  const found = searches.flatMap((s) => s.candidates)
 
   const byDomain = new Map<string, DiscoverCandidate>()
   for (const c of found) {
@@ -191,6 +248,12 @@ async function runPass(target: string, arm: Arm, n: number): Promise<void> {
     if (domain !== null && !byDomain.has(domain)) byDomain.set(domain, c)
   }
   const fresh = [...byDomain.entries()].filter(([d]) => !known.has(d))
+  // What a pass read is not carried to the next, so a held organization is judged again once.
+  const rejudged = [...byDomain.entries()].filter(([d, c]) => {
+    const held = seed.held[d]
+    return held !== undefined && !judgedEarlier.has(d) && prospectToRejudge({ prospects: held.prospects, judgedPages: new Set(held.judgedPages) }, c.matchSourceUrls) !== null
+  })
+  const judged = [...fresh, ...rejudged]
 
   const ctx = {
     procedure: readFileSync(resolve(__dirname, '../seed-content/tpl_enrich_contacts.md'), 'utf8'),
@@ -199,10 +262,11 @@ async function runPass(target: string, arm: Arm, n: number): Promise<void> {
     approaches: spec.strategies.map((s) => s.approach),
     channels: ['email'] as const,
   }
-  const todo = fresh.filter(([d]) => !existsSync(resolve(at, 'enrich', `${d}.json`)))
-  for (let i = 0; i < todo.length; i += ENRICH_CONCURRENCY) {
+  const todo = judged.filter(([d]) => !existsSync(resolve(at, 'enrich', `${d}.json`)))
+  const enrichStarted = Date.now()
+  for (let i = 0; i < todo.length; i += JUDGE_WAVE) {
     await Promise.all(
-      todo.slice(i, i + ENRICH_CONCURRENCY).map(async ([domain, candidate]) => {
+      todo.slice(i, i + JUDGE_WAVE).map(async ([domain, candidate]) => {
         const { value, calls } = await paid(() => enrichCandidate(env, candidate, ctx))
         const verdict = foundOf(value.skip, value.judgment)?.verdict ?? null
         writeJson(resolve(at, 'enrich', `${domain}.json`), { domain, name: candidate.name, websiteUrl: candidate.websiteUrl, strategy: candidate.discoveryStrategy ?? null, verdict, skip: value.skip, calls })
@@ -210,7 +274,7 @@ async function runPass(target: string, arm: Arm, n: number): Promise<void> {
       }),
     )
   }
-  const enriched = fresh.map(([d]) => readJson(resolve(at, 'enrich', `${d}.json`), enrichRecordSchema))
+  const enriched = judged.map(([d]) => readJson(resolve(at, 'enrich', `${d}.json`), enrichRecordSchema))
   const pass: PassRecord = {
     pass: n,
     ranAt: new Date().toISOString(),
@@ -218,7 +282,9 @@ async function runPass(target: string, arm: Arm, n: number): Promise<void> {
     found: found.length,
     unique: byDomain.size,
     fresh: fresh.map(([d]) => d),
+    rejudged: rejudged.map(([d]) => d),
     registered: enriched.filter((e) => e.verdict !== null).map((e) => e.domain),
+    enrichWallMs: todo.length === judged.length ? Date.now() - enrichStarted : null,
   }
   writeJson(resolve(at, 'pass.json'), pass)
 }
@@ -298,6 +364,10 @@ function usd(n: number): string {
   return `$${n.toFixed(3)}`
 }
 
+function minutes(ms: number | null): string {
+  return ms === null ? 'n/a' : (ms / 60_000).toFixed(1)
+}
+
 function score(target: string): void {
   const dir = targetDir(target)
   const labels = labelsOf(dir)
@@ -310,21 +380,24 @@ function score(target: string): void {
     const passes = completedPasses(dir, arm)
     if (passes.length === 0) continue
     console.log(`\n== ${target} — ${arm}`)
-    console.log('pass  found  unique  fresh  billable  search          enrich   verify   total    cum $/billable')
+    console.log('pass  found  unique  fresh  again  billable  search         enrich   verify   total    cum $/billable  search min  enrich min')
     let cumCost = 0
     const billableDomains: string[] = []
     const byStrategy = new Map<string, number[]>()
     for (const p of passes) {
       const enriched = enrichRecords(dir, arm, p)
       const billable = enriched.filter((e) => e.verdict === 'billable')
-      const discover = costOf(stageCalls(dir, arm, p.pass, 'search'))
+      const searches = searchRecords(dir, arm, p.pass)
+      const discover = costOf([...searches.flatMap((s) => s.calls), ...mapCalls(dir, arm, p.pass)])
+      // Searches of one pass run side by side, so the pass waits for the longest.
+      const searchMs = searches.reduce<number | null>((longest, s) => (longest === null || s.elapsedMs === null ? null : Math.max(longest, s.elapsedMs)), 0)
       const enrich = costOf(enriched.flatMap((e) => e.calls))
       const verify = billable.length * VERIFY_USD
       cumCost += discover + enrich + verify
       billableDomains.push(...billable.map((e) => e.domain))
       console.log(
-        `${String(p.pass).padStart(4)}  ${String(p.found).padStart(5)}  ${String(p.unique).padStart(6)}  ${String(p.fresh.length).padStart(5)}  ${String(billable.length).padStart(8)}  ` +
-          `${usd(discover).padStart(14)}  ${usd(enrich).padStart(6)}  ${usd(verify).padStart(6)}  ${usd(discover + enrich + verify).padStart(6)}  ${billableDomains.length === 0 ? 'n/a' : usd(cumCost / billableDomains.length)}`,
+        `${String(p.pass).padStart(4)}  ${String(p.found).padStart(5)}  ${String(p.unique).padStart(6)}  ${String(p.fresh.length).padStart(5)}  ${String(p.rejudged.length).padStart(5)}  ${String(billable.length).padStart(8)}  ` +
+          `${usd(discover).padStart(14)}  ${usd(enrich).padStart(6)}  ${usd(verify).padStart(6)}  ${usd(discover + enrich + verify).padStart(6)}  ${(billableDomains.length === 0 ? 'n/a' : usd(cumCost / billableDomains.length)).padStart(14)}  ${minutes(searchMs).padStart(10)}  ${minutes(p.enrichWallMs).padStart(10)}`,
       )
       for (const e of billable) {
         const s = e.strategy ?? '(none)'

@@ -14,7 +14,7 @@
  * snapshot live, keeps it, and reports how many there were.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { z } from 'zod'
@@ -209,21 +209,27 @@ async function runCase(c: (typeof cases)[number]): Promise<void> {
   const business = readFileSync(resolve(seller, 'business.md'), 'utf8')
   const salesStrategy = readFileSync(resolve(seller, 'sales_strategy.md'), 'utf8')
   const store: Scope = { snapshot: loadSnapshot(c.id), costUsd: 0, misses: [] }
+  const loaded = store.snapshot.size
   await scope.run(store, async () => {
     const started = Date.now()
     const e = await enrichCandidate(env, c.candidate, { procedure, offer: business.split('\n').slice(0, 20).join('\n'), salesStrategy, approaches: [], channels: ['email'] })
+    // enrich turns a failed model call into this skip; here it is a failed case, not a verdict.
+    if (e.skip === 'read_failed') throw Object.assign(new Error('a model call failed'), { name: 'read_failed' })
     const draftable = e.skip === null && e.email !== null && !e.noSolicitation
     const draft = draftable ? await composeDraft(e, business, salesStrategy) : null
     const contentCheck = draft ? await checkContent(draft, e, business, store) : null
     mkdirSync(resolve(dir, 'runs', runName), { recursive: true })
     writeFileSync(resolve(dir, 'runs', runName, `${c.id}.json`), JSON.stringify({ id: c.id, skip: e.skip, judgment: e.judgment, email: e.email, emailSourceUrl: e.emailSourceUrl, noSolicitation: e.noSolicitation, contactName: e.contactName, country: e.country, claim: e.candidate.matchReason, draft, contentCheck, costUsd: store.costUsd, ms: Date.now() - started, misses: store.misses }, null, 1))
     if (mode === 'record') await writeLabelView(c, store)
+    if (mode === 'replay' && store.snapshot.size === loaded) return
     mkdirSync(resolve(dir, 'snapshots'), { recursive: true })
     writeFileSync(snapshotPath(c.id), gzipSync(JSON.stringify(Object.fromEntries(store.snapshot))))
   })
 }
 
 const queue = cases.filter((c) => onlyIds === null || onlyIds.includes(c.id))
+// Otherwise a case that fails or is not reached this time is scored from an earlier run.
+for (const c of queue) rmSync(resolve(dir, 'runs', runName, `${c.id}.json`), { force: true })
 let done = 0
 let failed = 0
 void Promise.all(Array.from({ length: CONCURRENCY }, async () => {
@@ -241,4 +247,7 @@ void Promise.all(Array.from({ length: CONCURRENCY }, async () => {
     done += 1
     if (done % 10 === 0) realLog(`${done} done, $${totalUsd.toFixed(2)}`)
   }
-})).then(() => realLog(`finished ${done}, failed ${failed}, $${totalUsd.toFixed(2)}`))
+})).then(() => {
+  realLog(`finished ${done}, failed ${failed}, $${totalUsd.toFixed(2)}`)
+  if (done > 0 && failed === done) process.exitCode = 1
+})

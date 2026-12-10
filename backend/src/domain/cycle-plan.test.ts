@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_DISCOVERY_PASSES, nextCycleStep, nextDiscoverPass } from './cycle-plan'
+import { countReached, JUDGE_WAVE, judgeOrder, MAX_DISCOVERY_PASSES, nextCycleStep, nextDiscoverPass, nextJudgeWave } from './cycle-plan'
 
 const base = { want: 20, deliverable: 0, mailboxLeft: null, last: null, discovery: null, passes: 0 } as const
 
@@ -37,23 +37,71 @@ describe('nextCycleStep', () => {
 })
 
 describe('nextDiscoverPass', () => {
-  const short = { wanted: 3, registered: 1, lastRegistered: 1, passes: 1, paused: false }
+  const after = (...registeredByPass: number[]) => nextDiscoverPass({ wanted: 3, registeredByPass, paused: false })
 
   it('searches again for what is still wanted', () => {
-    expect(nextDiscoverPass(short)).toEqual({ count: 2 })
-    expect(nextDiscoverPass({ ...short, passes: MAX_DISCOVERY_PASSES - 1 })).toEqual({ count: 2 })
+    expect(after(1)).toEqual({ count: 2 })
+    expect(after(1, 0, 1)).toEqual({ count: 1 })
   })
   it('ends once the count is registered', () => {
-    expect(nextDiscoverPass({ ...short, registered: 3 })).toBeNull()
-    expect(nextDiscoverPass({ ...short, registered: 5 })).toBeNull()
+    expect(after(3)).toBeNull()
+    expect(after(2, 3)).toBeNull()
   })
-  it('ends after a pass that registered nothing', () => {
-    expect(nextDiscoverPass({ ...short, lastRegistered: 0 })).toBeNull()
+  it('looks once more after a pass that registered nothing', () => {
+    expect(after(0)).toEqual({ count: 3 })
+    expect(after(1, 0)).toEqual({ count: 2 })
+  })
+  it('ends after passes in a row that registered nothing', () => {
+    expect(after(0, 0)).toBeNull()
+    expect(after(1, 0, 0)).toBeNull()
+  })
+  it('counts dry passes from the last one that registered', () => {
+    expect(after(0, 1, 0)).toEqual({ count: 2 })
   })
   it('ends at the pass cap', () => {
-    expect(nextDiscoverPass({ ...short, passes: MAX_DISCOVERY_PASSES })).toBeNull()
+    const passes = Array.from({ length: MAX_DISCOVERY_PASSES }, (_, i) => (i % 2 === 0 ? 1 : 0))
+    expect(nextDiscoverPass({ wanted: 10, registeredByPass: passes.slice(0, -1), paused: false })).not.toBeNull()
+    expect(nextDiscoverPass({ wanted: 10, registeredByPass: passes, paused: false })).toBeNull()
   })
   it('ends when discovery is paused', () => {
-    expect(nextDiscoverPass({ ...short, paused: true })).toBeNull()
+    expect(nextDiscoverPass({ wanted: 3, registeredByPass: [1], paused: true })).toBeNull()
+  })
+})
+
+describe('judgeOrder', () => {
+  it('puts the best priority first and keeps the order found within one', () => {
+    const found = [{ name: 'a', priority: 3 }, { name: 'b', priority: 1 }, { name: 'c', priority: 5 }, { name: 'd', priority: 1 }, { name: 'e', priority: 3 }]
+    expect(judgeOrder(found).map((c) => c.name)).toEqual(['b', 'd', 'a', 'e', 'c'])
+    expect(found.map((c) => c.name)).toEqual(['a', 'b', 'c', 'd', 'e'])
+  })
+})
+
+describe('nextJudgeWave', () => {
+  it('judges a wave while the count is short', () => {
+    expect(nextJudgeWave({ wanted: 3, registered: 2, pending: 20 })).toBe(JUDGE_WAVE)
+    expect(nextJudgeWave({ wanted: 3, registered: 0, pending: 4 })).toBe(4)
+  })
+  it('ends once the count is registered, whatever is left', () => {
+    expect(nextJudgeWave({ wanted: 3, registered: 3, pending: 20 })).toBe(0)
+    expect(nextJudgeWave({ wanted: 3, registered: 4, pending: 20 })).toBe(0)
+  })
+  it('ends when no candidate is left', () => {
+    expect(nextJudgeWave({ wanted: 3, registered: 1, pending: 0 })).toBe(0)
+  })
+  it('judges every candidate when no count is asked for', () => {
+    expect(nextJudgeWave({ wanted: null, registered: 50, pending: 9 })).toBe(JUDGE_WAVE)
+    expect(nextJudgeWave({ wanted: null, registered: 50, pending: 0 })).toBe(0)
+  })
+})
+
+describe('countReached', () => {
+  it('is filled at the count and past it, never before', () => {
+    expect(countReached(3, 2)).toBe(false)
+    expect(countReached(3, 3)).toBe(true)
+    expect(countReached(3, 4)).toBe(true)
+    expect(countReached(0, 0)).toBe(true)
+  })
+  it('is never filled when no count is asked for', () => {
+    expect(countReached(null, 500)).toBe(false)
   })
 })

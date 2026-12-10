@@ -173,7 +173,10 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
       }
       passes++
       await decide(`${snap.deliverable} reachable, ${step.count} still wanted${snap.needsHands > 0 ? ` (${snap.needsHands} more need a browser)` : ''} → discovery pass ${passes}`)
-      const found = await discoverStage(ctx, { kind: 'discover', count: step.count }, `discover:${passes}`)
+      // The day counts first touches the hosted agent can make, which a
+      // registered prospect may not be (one reached by form only, when the
+      // agent sends): a pass registers all it finds.
+      const found = await discoverStage(ctx, {}, null, `discover:${passes}`)
       await stage('discover', found.summary)
       planCompliance.push(...found.planCompliance)
       last = { kind: 'discover', deliverableBefore: snap.deliverable }

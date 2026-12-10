@@ -38,6 +38,14 @@ which lists the scenarios (e2e/README.md → UI scenarios).
 
 ## Product Principles
 
+- LeadAce is for people who want the result and would rather hand the work
+  to the AI than operate a sales tool. Weigh a flow by how far it runs
+  without them. A step that waits on the person is a cost, paid only for what
+  only they can give: their go where an approval card asks for it (Design
+  Principles → One API, every surface), what only they know, an act that
+  takes the person themselves (a sign-in, a payment, a form to submit). A
+  control to steer by hand (choosing prospects, editing a draft) is an option
+  no flow depends on, and it weighs less than what runs unattended.
 - Priorities: stability, reliability, controllability, versatility. Don't
   hard-code business-specific values into skills or templates — defer them to
   project configuration (documents in the DB). Improve skills by increasing
@@ -152,11 +160,15 @@ which lists the scenarios (e2e/README.md → UI scenarios).
   a comment to be followed, fix the structure instead. Comment only a *why*
   code cannot express: external constraint, non-obvious invariant, deliberate
   tradeoff.
-- **Testing**: the type system is the first line of defense; unit tests cover
-  only pure business logic types can't express (branching, arithmetic,
-  ordering, parsing, dedup, thresholds). No route tests, no drizzle/DB mocks —
-  DB-level behavior is covered by the `e2e/regression-*.sh` harness. Full
-  standard: backend rule § Testing.
+- **Testing**: what shipped code must keep doing is held by a type where a
+  type can express it, and by a unit test where it is pure business logic
+  types can't express (branching, arithmetic, ordering, parsing, dedup,
+  thresholds) and the area's rule does not leave it untested: unit tests
+  cover nothing else. This binds what a change adds or alters, not the code it
+  leaves untouched; in doubt, test it. No route tests, no drizzle/DB mocks —
+  DB-level behavior is covered by the `e2e/regression-*.sh` harness. When a
+  test is changed or removed, what it held stays held unless the requirement
+  itself is dropped. Full standard: the area's rule § Testing.
 
 ## Branch Flow & Release
 

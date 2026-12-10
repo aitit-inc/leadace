@@ -6,14 +6,14 @@ import { NonRetryableError } from 'cloudflare:workflows'
 import type { Env } from '../api/types'
 import { withDb, type Db, type DbScope } from '../db/connection'
 import { withTenantConnection } from '../db/rls'
-import { nextDiscoverPass, type ReachArm } from '../domain/cycle-plan'
+import { judgeOrder, nextDiscoverPass, nextJudgeWave, type ReachArm } from '../domain/cycle-plan'
 import type { ProjectId, TenantId } from '../domain/ids'
-import type { DiscoverCandidate, JobLogEntry, JobParamsOf, JobResult } from '../domain/jobs'
+import { personWaitsOn, type DiscoverCandidate, type JobLogEntry, type JobParamsOf, type JobResult } from '../domain/jobs'
 import type { ServiceResult } from '../services/result'
 import { appendJobLog, loadJobForRun, writeJobProgress, type LoadedJob } from '../services/jobs'
 import { kickAutoTopUp } from '../services/credits'
 import { discoveryPausedReason, getRemainingProspectQuota } from '../services/plan-limits'
-import { runDiscover } from '../services/pipeline/discover'
+import { rewriteSearchMap, runDiscover } from '../services/pipeline/discover'
 import { runEnrich } from '../services/pipeline/enrich'
 import { draftLogEntry, draftOne, loadDraftBatch, refillDrawSize, summarizeDraftOutcomes, type DraftOutcome } from '../services/pipeline/draft'
 import { runAnsweringReview, runEvaluate, runFrameReview } from '../services/loop/propose'
@@ -31,7 +31,7 @@ export type StageCtx = {
 // A step callback runs outside the Workflow's async context, so the paid
 // call scope is entered per step.
 function paidScoped<T>(ctx: StageCtx, fn: () => Promise<T>): Promise<T> {
-  return withPaidCallScope({ databaseUrl: ctx.env.DATABASE_URL, tenantId: ctx.job.tenantId, projectId: ctx.job.projectId, jobId: ctx.job.id }, fn)
+  return withPaidCallScope({ databaseUrl: ctx.env.DATABASE_URL, tenantId: ctx.job.tenantId, projectId: ctx.job.projectId, jobId: ctx.job.id, personWaits: personWaitsOn(ctx.job.startedBy) }, fn)
 }
 
 // Above a step's real bound, the timeouts of the LLM calls inside it: the
@@ -102,16 +102,21 @@ async function isCancelled(ctx: StageCtx, db: Db): Promise<boolean> {
 
 type DiscoverResult = Extract<JobResult, { kind: 'discover' }>
 
+// `wanted` is how many prospects the stage may register; null judges and
+// registers every candidate the search found.
 export async function discoverStage(
   ctx: StageCtx,
-  params: JobParamsOf<'discover'>,
+  params: Pick<JobParamsOf<'discover'>, 'strategySlug'>,
+  wanted: number | null,
   namePrefix = 'discover',
 ): Promise<DiscoverResult> {
   const { tenantId, projectId }: Ids = ctx.job
   const scoped = stepDb(ctx)
   const progress: ProgressFn = (step, done, total) => scoped((db) => progressWriter(ctx, db, 'discover')(step, done, total))
-  const discovered = unwrap(await runDiscover(scoped, tenantId, ctx.env, projectId, params, checkpointOf(ctx, namePrefix), progress))
-  const enriched = await enrichStage(ctx, discovered.candidates, `${namePrefix}:enrich`)
+  const checkpoint = checkpointOf(ctx, namePrefix)
+  const discovered = unwrap(await runDiscover(scoped, tenantId, ctx.env, projectId, params, checkpoint, progress))
+  const enriched = await enrichStage(ctx, discovered.candidates, wanted, `${namePrefix}:enrich`)
+  await rewriteSearchMap(scoped, tenantId, ctx.env, projectId, discovered.mapNotes, checkpoint)
   return {
     ...discovered.result,
     registered: enriched.registered,
@@ -119,26 +124,24 @@ export async function discoverStage(
   }
 }
 
-// One pass is one search, and a search's yield varies widely (0–20 sendable on
-// the same project, #1081), so a short pass is followed by another that starts
-// from the map the last one left.
+// A pass's yield varies widely (0–20 sendable on the same project, #1081), so
+// a short pass is followed by another that starts from the map the last one
+// left.
 export async function discoverJob(ctx: StageCtx, params: JobParamsOf<'discover'>): Promise<DiscoverResult> {
   const { tenantId }: Ids = ctx.job
-  let total = await discoverStage(ctx, params)
-  let last = total.registered
+  let total = await discoverStage(ctx, params, params.count)
+  const registeredByPass = [total.registered]
   for (let pass = 2; ; pass++) {
     const next = await ctx.step.do(`discover:next:${pass}`, STEP_RETRY, () => tenantTx(ctx, async (db) =>
       nextDiscoverPass({
         wanted: params.count,
-        registered: total.registered,
-        lastRegistered: last,
-        passes: pass - 1,
+        registeredByPass,
         paused: discoveryPausedReason(await getRemainingProspectQuota(db, tenantId, editionOf(ctx.env))) !== null,
       }),
     ))
     if (next === null) return total
     // What the earlier passes registered stands, so their result does too.
-    const more = await discoverStage(ctx, { ...params, count: next.count }, `discover:pass${pass}`).catch((e: unknown) => {
+    const more = await discoverStage(ctx, params, next.count, `discover:pass${pass}`).catch((e: unknown) => {
       console.error(`[jobs] discover pass ${pass} failed job=${ctx.job.id}`, e)
       return e instanceof Error ? e.message : String(e)
     })
@@ -152,34 +155,41 @@ export async function discoverJob(ctx: StageCtx, params: JobParamsOf<'discover'>
       skipped: total.skipped + more.skipped,
       planCompliance: [...total.planCompliance, ...more.planCompliance],
     }
-    last = more.registered
+    registeredByPass.push(more.registered)
   }
 }
-
-const ENRICH_CHUNK = 8
 
 export async function enrichStage(
   ctx: StageCtx,
   candidates: DiscoverCandidate[],
+  wanted: number | null,
   namePrefix = 'enrich',
 ): Promise<Extract<JobResult, { kind: 'enrich' }>> {
   const { tenantId, projectId }: Ids = ctx.job
+  const queue = judgeOrder(candidates)
   const totals = { registered: 0, skipped: 0, withEmail: 0 }
   const scoped = stepDb(ctx)
-  for (let i = 0; i < candidates.length; i += ENRICH_CHUNK) {
-    const chunk = candidates.slice(i, i + ENRICH_CHUNK)
-    const stepName = `${namePrefix}:${i}`
-    const progress: ProgressFn = (step, done) => scoped((db) => progressWriter(ctx, db, 'enrich')(step, i + done, candidates.length))
-    const { log, withEmail } = unwrap(await runEnrich(scoped, tenantId, ctx.env, projectId, chunk, checkpointOf(ctx, stepName), progress))
+  let judged = 0
+  for (;;) {
+    const size = nextJudgeWave({ wanted, registered: totals.registered, pending: queue.length - judged })
+    if (size === 0) break
+    const at = judged
+    const stepName = `${namePrefix}:${at}`
+    const progress: ProgressFn = (step, done) => scoped((db) => progressWriter(ctx, db, 'enrich')(step, at + done, queue.length))
+    const room = wanted === null ? null : wanted - totals.registered
+    const { log, withEmail } = unwrap(await runEnrich(scoped, tenantId, ctx.env, projectId, queue.slice(at, at + size), room, checkpointOf(ctx, stepName), progress))
     await logStep(ctx, stepName, log)
     const registered = log.filter((l) => l.kind === 'prospect' && l.outcome === 'registered').length
     totals.registered += registered
     totals.skipped += log.length - registered
     totals.withEmail += withEmail
+    judged += size
   }
+  const unjudged = queue.length - judged
+  const stopped = unjudged === 0 ? '' : ` ${unjudged} not judged: the ${wanted} asked for were registered.`
   return {
     kind: 'enrich',
-    summary: candidates.length === 0 ? 'Nothing to enrich.' : `Registered ${totals.registered} of ${candidates.length} (${totals.withEmail} with email); ${totals.skipped} skipped.`,
+    summary: candidates.length === 0 ? 'Nothing to enrich.' : `Registered ${totals.registered} of ${candidates.length} (${totals.withEmail} with email); ${totals.skipped} skipped.${stopped}`,
     ...totals,
   }
 }

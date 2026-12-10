@@ -4,7 +4,7 @@ import { notifications, tenants } from '../db/schema'
 import type { Db } from '../db/connection'
 import type { TenantRun } from '../db/rls'
 import type { TenantId } from '../domain/ids'
-import { AGENT_NOTIFICATION_CATEGORIES, NOTIFICATION_CATEGORIES, NOTIFICATIONS_KEPT, type NotificationCategory } from '../domain/notifications'
+import { AGENT_NOTIFICATION_CATEGORIES, NOTIFICATION_CATEGORIES, NOTIFICATIONS_KEPT, noticeEmail, type NoticeEmail, type NotificationCategory } from '../domain/notifications'
 import { takeChatRateSlot, NOTIFICATIONS_PER_TENANT_PER_DAY } from './chat-rate-limit'
 import { getCredentialsStatus, sendNotificationEmail, type GoogleCtx } from './google-auth'
 import { getTenantOwnerUserId } from './tenants'
@@ -52,18 +52,46 @@ export function notifyCtxOf(env: NotifyEnv): NotifyCtx {
 // filed. `emailedTo` is null when the category's email switch is off.
 export type NotifyResult = { recorded: boolean; emailedTo: string | null }
 
+// What notify() goes by, so whoever tells the person an email is coming says
+// what it will do.
+export async function noticeEmailRoute(
+  db: Db,
+  tenantId: TenantId,
+  category: NotificationCategory,
+): Promise<{ state: NoticeEmail; to: string | null; owner: string | null }> {
+  const [row] = await db
+    .select({
+      to: tenants.notificationEmail,
+      general: tenants.notifyGeneralEmail,
+      cron: tenants.notifyCronEmail,
+      lead: tenants.notifyLeadEmail,
+      insight: tenants.notifyInsightEmail,
+    })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1)
+  const owner = await getTenantOwnerUserId(db, tenantId)
+  const gmail = owner ? await getCredentialsStatus(db, tenantId, owner) : null
+  const connected = gmail?.ok && gmail.value.connected ? gmail.value : null
+  return {
+    state: noticeEmail({ switchOn: row?.[category] ?? false, gmail: !connected ? 'none' : connected.revokedSince ? 'revoked' : 'connected' }),
+    to: row?.to ?? null,
+    owner,
+  }
+}
+
 // Records the event for the bell and emails it when the category's switch is
 // on. The recipient is never caller-supplied, so the brain cannot aim it. The
 // record commits before the email goes out, so a rerun finds it and does not
 // send again.
 export async function notify(run: TenantRun, tenantId: TenantId, ctx: NotifyCtx, notice: Notice): Promise<ServiceResult<NotifyResult>> {
-  const record = await run(async (db) => {
+  const recorded = await run(async (db) => {
     const [inserted] = await db
       .insert(notifications)
       .values({ tenantId, ...notice })
       .onConflictDoNothing()
       .returning({ id: notifications.id })
-    if (!inserted) return null
+    if (!inserted) return false
     const kept = db
       .select({ id: notifications.id })
       .from(notifications)
@@ -71,30 +99,17 @@ export async function notify(run: TenantRun, tenantId: TenantId, ctx: NotifyCtx,
       .orderBy(desc(notifications.createdAt), desc(notifications.id))
       .limit(NOTIFICATIONS_KEPT)
     await db.delete(notifications).where(and(eq(notifications.tenantId, tenantId), notInArray(notifications.id, kept)))
-    const [row] = await db
-      .select({
-        to: tenants.notificationEmail,
-        general: tenants.notifyGeneralEmail,
-        cron: tenants.notifyCronEmail,
-        lead: tenants.notifyLeadEmail,
-        insight: tenants.notifyInsightEmail,
-      })
-      .from(tenants)
-      .where(eq(tenants.id, tenantId))
-      .limit(1)
-    return { email: row?.[notice.category] ? { to: row.to } : null }
+    return true
   })
-  if (!record) return ok({ recorded: false, emailedTo: null })
-  const email = record.email
-  if (!email) return ok({ recorded: true, emailedTo: null })
+  if (!recorded) return ok({ recorded: false, emailedTo: null })
 
   return run(async (db): Promise<ServiceResult<NotifyResult>> => {
-    const owner = await getTenantOwnerUserId(db, tenantId)
+    const { state, to, owner } = await noticeEmailRoute(db, tenantId, notice.category)
+    if (state === 'switched_off') return ok({ recorded: true, emailedTo: null })
     if (!owner) return err('INTERNAL_ERROR', 'Tenant has no owner')
-    // The email goes out from the owner's Gmail, which an account connects
-    // only when it sends: until then the notice stays in the app.
-    const gmail = await getCredentialsStatus(db, tenantId, owner)
-    if (gmail.ok && !gmail.value.connected) return ok({ recorded: true, emailedTo: null })
+    // An account connects Gmail only when it sends: until then the notice
+    // stays in the app. A revoked one goes on, so the send reports it.
+    if (state === 'gmail_not_connected') return ok({ recorded: true, emailedTo: null })
     // Abuse ceiling on a Gmail-backed sender: a runaway loop must not burn the
     // mailbox's daily send quota that outreach depends on.
     const slot = await takeChatRateSlot(db, tenantId, 'notification', tenantId)
@@ -102,7 +117,7 @@ export async function notify(run: TenantRun, tenantId: TenantId, ctx: NotifyCtx,
       return err('RATE_LIMITED', 'Notification limit reached', `At most ${NOTIFICATIONS_PER_TENANT_PER_DAY} notification emails per day per workspace.`)
     }
     const sent = await sendNotificationEmail(db, tenantId, owner, ctx, {
-      to: email.to,
+      to,
       subject: notice.subject,
       body: `${notice.body}\n\n${ctx.appUrl}${notice.link}`,
     })
