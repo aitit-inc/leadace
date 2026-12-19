@@ -170,7 +170,7 @@ Restart `wrangler dev` after editing `.dev.vars` so the new env propagates.
 - Claude Code CLI on `PATH` (`claude --version` works)
 - An Anthropic subscription account (Claude Pro / Max / Team) for the
   Claude Code login
-- Node.js 22+, the Supabase CLI, and the local stack running on the
+- Node.js 22.19+, the Supabase CLI, and the local stack running on the
   host (see [docs/self-host.md](../docs/self-host.md) → Local development)
 - A Google Cloud OAuth client wired into local Supabase (one-time, see
   below). Same client you'd configure for any other self-host install

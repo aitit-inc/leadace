@@ -1,5 +1,6 @@
-import type { Channel, ProspectOrigin } from '../../db/schema'
+import type { Channel, ProspectOrigin, RejectionPrimaryReason, responseTypeEnum } from '../../db/schema'
 import { percentOf } from '../dashboard'
+import { countableReply } from './reaction'
 
 export type FirstContactWindow = { fromDaysAgo: number; toDaysAgo: number }
 
@@ -10,6 +11,14 @@ export type Send = {
   variantId: string | null
   strategy: string | null
   origin: ProspectOrigin
+}
+
+export type Reply = {
+  prospectId: number
+  responseType: (typeof responseTypeEnum.enumValues)[number]
+  reason: RejectionPrimaryReason | null
+  // Written by an opt-out on the inquiry page: its reason is the one picked there.
+  landingOptOut: boolean
 }
 
 type ReplyBucket = { prospects: number; responses: number; rate: number }
@@ -45,9 +54,18 @@ function bucketsBy<K>(sends: readonly Send[], replied: ReadonlySet<number>, key:
     .sort(([, a], [, b]) => b.prospects - a.prospects || b.rate - a.rate)
 }
 
-// `replied`: the prospects with a countable reply to any of their sends; a
-// reply to a follow-up binds to the follow-up, not to the first email.
-export function firstContactStats(sends: readonly Send[], replied: ReadonlySet<number>, window: FirstContactWindow, now: Date): FirstContactStats {
+// An opt-out alone is no answer, as in the goal's reply rate: a pushier email
+// that draws more opt-outs must not read as a better one.
+const isAnswer = (r: Reply): boolean => countableReply(r) && r.reason !== 'unsubscribe_request' && !r.landingOptOut
+
+function answered(replies: readonly Reply[]): Set<number> {
+  return new Set(replies.filter(isAnswer).map((r) => r.prospectId))
+}
+
+// `replies`: every reply to the project's sends; a reply to a follow-up binds
+// to the follow-up, not to the first email, and still counts for the prospect.
+export function firstContactStats(sends: readonly Send[], replies: readonly Reply[], window: FirstContactWindow, now: Date): FirstContactStats {
+  const replied = answered(replies)
   const firsts = firstEmailsIn(sends, window, now)
   const responses = firsts.filter((s) => replied.has(s.prospectId)).length
   return {

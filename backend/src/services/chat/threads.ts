@@ -324,14 +324,32 @@ export async function setThreadProject(db: Db, tenantId: TenantId, threadId: str
 }
 
 // A job finished: the notice the UI shows as a card, which the agent answers.
-// Silently a no-op when the thread is gone.
+// Silently a no-op when the thread is gone, or already holds this job's notice
+// (the instance wrote it, then died before flipping the row).
 export async function appendJobNotice(
   db: Db,
   tenantId: TenantId,
   threadId: string,
   notice: { jobId: string; kind: string; status: string; summary: string },
 ): Promise<void> {
-  const thread = await getThread(db, tenantId, threadId)
-  if (!thread.ok) return
+  // The thread's row lock makes the check and the insert one step against a
+  // rerun of the same Workflow step.
+  const [thread] = await db
+    .select({ id: chatThreads.id })
+    .from(chatThreads)
+    .where(and(eq(chatThreads.tenantId, tenantId), eq(chatThreads.id, threadId)))
+    .for('update')
+  if (!thread) return
+  const [held] = await db
+    .select({ id: chatMessages.id })
+    .from(chatMessages)
+    .where(and(
+      eq(chatMessages.tenantId, tenantId),
+      eq(chatMessages.threadId, threadId),
+      eq(chatMessages.role, 'job'),
+      sql`${chatMessages.content} @> ${JSON.stringify({ jobId: notice.jobId })}::jsonb`,
+    ))
+    .limit(1)
+  if (held) return
   await insertMessage(db, tenantId, threadId, { role: 'job', ...notice }, null)
 }

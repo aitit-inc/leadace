@@ -33,7 +33,7 @@ leave both `LEADACE_EDITION` (backend) and `PUBLIC_LEADACE_EDITION`
 
 ## Local development
 
-Prerequisites: Docker Desktop (or Podman), Node.js 22+, Supabase CLI
+Prerequisites: Docker Desktop (or Podman), Node.js 22.19+, Supabase CLI
 (`brew install supabase/tap/supabase` on macOS, see
 [Supabase CLI install docs](https://supabase.com/docs/guides/local-development/cli/getting-started)
 for other platforms). Claude Code only if you run the plugin against the

@@ -17,7 +17,9 @@ files: `backend-architecture.md` (backend/), `agent-architecture.md` (tools,
 chat, model calls, jobs, the loop), `frontend-architecture.md` (frontend/),
 `design-system.md` (frontend/, landing/), `plugin-development.md`
 (plugin/, backend/seed-content/), `release.md` (plugin.json, tools,
-migrations), `send-gate.md` (what decides who gets an email and its words).
+migrations), `send-gate.md` (what decides who gets an email and its words),
+`workflow-architecture.md` (.claude/skills/, .claude/rules/, the issue-turn
+script).
 Starting work in an area before touching its files? Read its rule first.
 
 ## Commands

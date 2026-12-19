@@ -2,7 +2,7 @@
 // Web UI, MCP). A row is the record; the Workflow instance with the same id
 // does the work (jobs/workflow.ts) and reports back through the row.
 import { z } from 'zod'
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import type { Db } from '../db/connection'
 import type { TenantRun } from '../db/rls'
 import { chatThreads, jobs, outreachLogs, projects } from '../db/schema'
@@ -12,8 +12,11 @@ import {
   JOB_KINDS,
   JOB_STATUSES,
   TERMINAL_JOB_STATUSES,
+  JOB_RELEASE_AFTER_MS,
+  releasesJob,
   jobParamsSchema,
   type JobKind,
+  type InstanceState,
   type JobLogEntry,
   type JobLogLine,
   type JobOrigin,
@@ -28,14 +31,13 @@ import { resolveProject } from './projects'
 import { getActiveStrategySlugs } from './discovery-strategies'
 import { notify, type NotifyCtx, type NotifyResult } from './notifications'
 import { projectLink } from '../domain/notifications'
+import { appendJobNotice } from './chat/threads'
 
 // The Workflow binding, narrowed to what this service needs so it stays
 // testable and free of the Worker env type.
 export type JobRunner = {
   create: (jobId: string, tenantId: TenantId) => Promise<void>
-  // True once the instance can no longer act (finished, errored, terminated,
-  // or gone) — a row still in flight then belongs to nothing.
-  settled: (jobId: string) => Promise<boolean>
+  instance: (jobId: string) => Promise<InstanceState>
   // Resolves once the instance can no longer act: it was stopped, or had
   // already finished. Rejects when it is still running and could not be stopped.
   terminate: (jobId: string) => Promise<void>
@@ -168,11 +170,9 @@ async function insertAndRun(
       .returning(jobCols)
   let [row] = await insert()
   if (!row) {
-    // A Workflow that died before finishJob (retries exhausted, DB outage)
-    // leaves its row in flight; the next start is where that is noticed.
     const blocking = await inFlightDailyCycle(db, tenantId, projectId)
-    if (blocking && (await runner.settled(blocking.id))) {
-      await releaseJob(db, tenantId, blocking.id, now)
+    if (blocking && releasesJob(blocking.createdAt, await runner.instance(blocking.id), now)) {
+      await releaseJob(db, tenantId, blocking, now)
       ;[row] = await insert()
     }
   }
@@ -207,11 +207,35 @@ async function inFlightDailyCycle(db: Db, tenantId: TenantId, projectId: Project
   return row
 }
 
-async function releaseJob(db: Db, tenantId: TenantId, id: string, now: Date): Promise<void> {
-  await db
+// A Workflow that died before finishJob (finish retries exhausted, an engine
+// error) leaves its row in flight. `db` is one tenant transaction, so the
+// notice lands with the status flip or not at all.
+export async function releaseJob(
+  db: Db,
+  tenantId: TenantId,
+  job: { id: string; kind: JobKind; threadId: string | null },
+  now: Date,
+): Promise<boolean> {
+  const error = 'The Workflow instance ended without reporting back'
+  const [row] = await db
     .update(jobs)
-    .set({ status: 'failed', error: 'The Workflow instance ended without reporting back', finishedAt: now })
-    .where(and(eq(jobs.tenantId, tenantId), eq(jobs.id, id), inArray(jobs.status, ['queued', 'running'])))
+    .set({ status: 'failed', error, finishedAt: now })
+    .where(and(eq(jobs.tenantId, tenantId), eq(jobs.id, job.id), inArray(jobs.status, ['queued', 'running'])))
+    .returning({ id: jobs.id })
+  if (!row) return false
+  if (job.threadId) await appendJobNotice(db, tenantId, job.threadId, { jobId: job.id, kind: job.kind, status: 'failed', summary: error })
+  return true
+}
+
+// Every tenant's rows old enough to release, for the hourly check: the one
+// read on its raw connection with no tenant predicate; each row's tenant
+// scopes what follows. The age bound spares a Workflow read per young row.
+export async function listJobsInFlight(db: Db, now: Date) {
+  const rows = await db
+    .select({ id: jobs.id, tenantId: jobs.tenantId, kind: jobs.kind, threadId: jobs.threadId, createdAt: jobs.createdAt })
+    .from(jobs)
+    .where(and(inArray(jobs.status, ['queued', 'running']), lt(jobs.createdAt, new Date(now.getTime() - JOB_RELEASE_AFTER_MS))))
+  return rows.map((r) => ({ ...r, tenantId: asTenantId(r.tenantId) }))
 }
 
 export async function listJobs(

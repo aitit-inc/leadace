@@ -11,25 +11,27 @@ import {
   jobIdParamSchema,
   type JobRunner,
 } from '../../services/jobs'
+import { failedInstanceRead, instanceEnded, type InstanceState } from '../../domain/jobs'
 import { respondWithError } from '../respond'
 import type { Env, Variables } from '../types'
 
 export const jobsRouter = new Hono<{ Bindings: Env; Variables: Variables }>()
 
 export function jobRunner(env: Env): JobRunner {
-  const settled = async (jobId: string) => {
-    const instance = await env.JOBS.get(jobId).catch(() => null)
-    if (!instance) return true
-    const { status } = await instance.status()
-    return status === 'complete' || status === 'errored' || status === 'terminated'
+  const instance = async (jobId: string): Promise<InstanceState> => {
+    try {
+      return (await (await env.JOBS.get(jobId)).status()).status
+    } catch (e) {
+      return failedInstanceRead(e)
+    }
   }
   return {
     create: async (jobId, tenantId) => {
       await env.JOBS.create({ id: jobId, params: { jobId, tenantId } })
     },
-    settled,
+    instance,
     terminate: async (jobId) => {
-      if (await settled(jobId)) return
+      if (instanceEnded(await instance(jobId))) return
       await (await env.JOBS.get(jobId)).terminate()
     },
   }

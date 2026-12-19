@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRecentSignal, JOB_ORIGINS, personWaitsOn } from './jobs'
+import { failedInstanceRead, isRecentSignal, JOB_ORIGINS, personWaitsOn, releasesJob, type InstanceState } from './jobs'
 
 describe('isRecentSignal', () => {
   const now = new Date('2026-09-11T15:00:00Z')
@@ -31,5 +31,41 @@ describe('isRecentSignal', () => {
 describe('personWaitsOn', () => {
   it('holds for every job but one a schedule\'s run started', () => {
     expect(JOB_ORIGINS.filter((origin) => !personWaitsOn(origin))).toEqual(['cron'])
+  })
+})
+
+describe('releasesJob', () => {
+  const now = new Date('2026-12-13T22:00:00Z')
+  const old = new Date('2026-12-13T21:49:59Z')
+
+  it('releases a row past ten minutes whose instance has ended or is gone', () => {
+    for (const state of ['complete', 'errored', 'missing'] as const) {
+      expect(releasesJob(old, state, now)).toBe(true)
+    }
+  })
+
+  it('leaves a terminated instance to the cancel that terminated it', () => {
+    expect(releasesJob(old, 'terminated', now)).toBe(false)
+  })
+
+  it('keeps a row whose instance may still act, or could not be read', () => {
+    const live: InstanceState[] = ['queued', 'running', 'paused', 'waiting', 'waitingForPause', 'rollingBack', 'unknown', 'unreadable']
+    for (const state of live) expect(releasesJob(old, state, now)).toBe(false)
+  })
+
+  it('keeps a row younger than ten minutes, whose instance may not exist yet', () => {
+    expect(releasesJob(new Date('2026-12-13T21:50:01Z'), 'missing', now)).toBe(false)
+  })
+})
+
+describe('failedInstanceRead', () => {
+  it('reads not_found as no instance', () => {
+    expect(failedInstanceRead(new Error('instance.not_found'))).toBe('missing')
+    expect(failedInstanceRead(new Error('(instance.not_found) Instance does not exist'))).toBe('missing')
+  })
+
+  it('reads any other failure as no answer', () => {
+    expect(failedInstanceRead(new Error('Network connection lost.'))).toBe('unreadable')
+    expect(failedInstanceRead('instance.not_found')).toBe('unreadable')
   })
 })

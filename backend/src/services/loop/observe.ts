@@ -297,7 +297,7 @@ export const statsQuerySchema = z
 
 // From the project's first send on: a prospect reached before the window is no first contact in it.
 async function firstContactOf(db: Db, projectId: ProjectId, window: FirstContactWindow, now: Date): Promise<FirstContactStats> {
-  const [sends, replied] = await Promise.all([
+  const [sends, replies] = await Promise.all([
     db.select({
       prospectId: outreachLogs.prospectId,
       sentAt: outreachLogs.sentAt,
@@ -309,12 +309,20 @@ async function firstContactOf(db: Db, projectId: ProjectId, window: FirstContact
       .from(outreachLogs)
       .innerJoin(prospects, eq(prospects.id, outreachLogs.prospectId))
       .where(sentBy(projectId, lt(outreachLogs.sentAt, new Date(now.getTime() - window.toDaysAgo * DAY_MS)))),
-    db.selectDistinct({ prospectId: outreachLogs.prospectId })
+    db.select({
+      prospectId: outreachLogs.prospectId,
+      responseType: responses.responseType,
+      reason: statedReason,
+      landingOptOut: exists(db.select({ id: inquirySessions.id }).from(inquirySessions).where(and(
+        eq(inquirySessions.responseId, responses.id),
+        eq(inquirySessions.outcome, 'unsubscribed'),
+      ))).mapWith(Boolean),
+    })
       .from(outreachLogs)
       .innerJoin(responses, eq(responses.outreachLogId, outreachLogs.id))
-      .where(sentBy(projectId, notInArray(responses.responseType, [...NON_COUNTABLE_RESPONSE_TYPES]))),
+      .where(sentBy(projectId, undefined)),
   ])
-  return firstContactStats(sends, new Set(replied.map((r) => r.prospectId)), window, now)
+  return firstContactStats(sends, replies.map((r) => ({ ...r, reason: primaryReasonOf(r.reason) })), window, now)
 }
 
 // The stats count sends old enough for every reply to have arrived.

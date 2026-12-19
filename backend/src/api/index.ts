@@ -46,6 +46,7 @@ import { runReplyIngest } from '../services/reply-ingest'
 import { parseInboxTestSeeds, scheduleInboxTests } from '../services/inbox-test'
 import { watchVerifierBalance } from '../services/email-verify'
 import { runDueSchedules } from './schedule-runner'
+import { announceReleased, releaseEndedJobs } from './job-release'
 import { threadRunner } from './thread-runner'
 import type { InternalDispatch } from './tool-executor'
 import type { Env, Variables } from './types'
@@ -196,6 +197,17 @@ const handler = {
           })
           .catch((e: unknown) => {
             console.error('[scheduled] schedules failed', e)
+            Sentry.captureException(e)
+          }),
+      )
+      ctx.waitUntil(
+        releaseEndedJobs(db, env, jobRunner(env), new Date(controller.scheduledTime))
+          .then(async (s) => {
+            console.log(`[scheduled] job-release inFlight=${s.inFlight} released=${s.released.length}`)
+            await announceReleased(env, s.released)
+          })
+          .catch((e: unknown) => {
+            console.error('[scheduled] job-release failed', e)
             Sentry.captureException(e)
           }),
       )

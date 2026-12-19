@@ -25,7 +25,7 @@ The session that wrote the change does not judge it. Each reviewer is a subagent
 Whoever cannot start the reviewers does not review in their place: say so and stop.
 
 - **Behaviour**, always one: correctness, verification and the often-missed list. It follows the changed code into its callers and its siblings.
-- **Fit**: purpose and scope, design, the rules, text. It reads `CLAUDE.md`, every rule in `.claude/rules/` that covers a file it reviews (its `paths:`; a rule without one covers every change), `e2e/README.md` when `e2e/` changes, and the code those rules name as the model; then the diff.
+- **Fit**: purpose and scope, design, the rules, text. It reads `CLAUDE.md`, every rule in `.claude/rules/` that covers a file it reviews (its `paths:`; a rule without one covers every change), `e2e/README.md` when `e2e/` changes, `docs/product_principles.md` and `docs/competitive_strategy.md` when the change alters what a user or a recipient sees or what the product's jobs cost, and the code those rules name as the model; then the diff.
 
 A diff under about 150 changed lines: one reviewer does both. Any other: one behaviour reviewer and one fit reviewer, started in one message. When the diff is large in more than one area (backend, agent, frontend, plugin), fit splits into parts by area, every changed file in one of them and the smaller areas folded together, at most four reviewers in all. Each fit reviewer then asks design, the rules and text of its part, and the behaviour reviewer, which reads the whole diff, takes purpose and scope too.
 

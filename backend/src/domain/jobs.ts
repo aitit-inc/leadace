@@ -13,6 +13,33 @@ export const JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancel
 export type JobStatus = (typeof JOB_STATUSES)[number]
 export const TERMINAL_JOB_STATUSES: readonly JobStatus[] = ['succeeded', 'failed', 'cancelled']
 
+// The engine's status, or a failed read: no instance, or no answer.
+export type InstanceState =
+  | 'queued' | 'running' | 'paused' | 'errored' | 'terminated' | 'complete' | 'waiting' | 'waitingForPause' | 'rollingBack'
+  | 'unknown'
+  | 'missing' | 'unreadable'
+
+export function instanceEnded(state: InstanceState): boolean {
+  return state === 'complete' || state === 'errored' || state === 'terminated' || state === 'missing'
+}
+
+// The row is written before its instance is created, so a young row whose
+// instance reads as missing may simply not have one yet.
+export const JOB_RELEASE_AFTER_MS = 10 * 60_000
+
+// `terminated` is left out: only cancelJob terminates, and it owns the row
+// from the terminate to its own status flip.
+export function releasesJob(createdAt: Date, instance: InstanceState, now: Date): boolean {
+  return now.getTime() - createdAt.getTime() >= JOB_RELEASE_AFTER_MS && instance !== 'terminated' && instanceEnded(instance)
+}
+
+// The Workflow binding's get() throws "instance.not_found" for an id with no
+// instance (miniflare's source; reported of the deployed binding, unverified
+// here); any other throw says nothing.
+export function failedInstanceRead(e: unknown): 'missing' | 'unreadable' {
+  return e instanceof Error && e.message.includes('instance.not_found') ? 'missing' : 'unreadable'
+}
+
 export const JOB_ORIGINS = ['cron', 'chat', 'ui', 'mcp'] as const
 export type JobOrigin = (typeof JOB_ORIGINS)[number]
 

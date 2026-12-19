@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { firstContactStats, firstEmailsIn, type Send } from './first-contact'
+import { firstContactStats, firstEmailsIn, type Reply, type Send } from './first-contact'
 
 const now = new Date('2026-12-08T00:00:00Z')
 const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 60 * 60 * 1000)
@@ -12,6 +12,7 @@ const send = (prospectId: number, ago: number, over: Partial<Send> = {}): Send =
   origin: 'found',
   ...over,
 })
+const reply = (prospectId: number, over: Partial<Reply> = {}): Reply => ({ prospectId, responseType: 'reply', reason: null, landingOptOut: false, ...over })
 const window = { fromDaysAgo: 60, toDaysAgo: 7 }
 
 describe('firstEmailsIn', () => {
@@ -42,7 +43,7 @@ describe('firstContactStats', () => {
         send(2, 30),
         send(3, 30, { variantId: 'y', origin: 'brought_in', strategy: null }),
       ],
-      new Set([1, 3, 99]),
+      [reply(1), reply(3), reply(99)],
       window,
       now,
     )
@@ -61,7 +62,28 @@ describe('firstContactStats', () => {
     ])
   })
 
+  it('counts a prospect whose only answers are opt-outs, bounces or auto-replies as not answered', () => {
+    const stats = firstContactStats(
+      [send(1, 30), send(2, 30), send(3, 30), send(4, 30), send(5, 30), send(6, 30)],
+      [
+        reply(1, { responseType: 'rejection', reason: 'unsubscribe_request' }),
+        reply(1, { responseType: 'rejection', reason: 'unsubscribe_request' }),
+        reply(2, { responseType: 'bounce' }),
+        reply(2, { responseType: 'auto_reply' }),
+        reply(3, { responseType: 'rejection', reason: 'unsubscribe_request' }),
+        reply(3, { responseType: 'rejection', reason: 'wrong_timing' }),
+        reply(4, { responseType: 'rejection', reason: null }),
+        reply(5, { responseType: 'rejection', reason: 'not_relevant', landingOptOut: true }),
+        reply(6, { responseType: 'rejection', reason: 'not_relevant', landingOptOut: true }),
+        reply(6, { responseType: 'rejection', reason: 'wrong_timing' }),
+      ],
+      window,
+      now,
+    )
+    expect(stats).toMatchObject({ prospects: 6, responses: 3, rate: 50 })
+  })
+
   it('reads zero, not NaN, on an empty window', () => {
-    expect(firstContactStats([], new Set(), window, now)).toMatchObject({ prospects: 0, responses: 0, rate: 0, byVariant: [] })
+    expect(firstContactStats([], [], window, now)).toMatchObject({ prospects: 0, responses: 0, rate: 0, byVariant: [] })
   })
 })
