@@ -5,7 +5,8 @@
 // Each stage is the same code a standalone job runs; this file only decides
 // the order and the counts.
 import { NonRetryableError } from 'cloudflare:workflows'
-import type { JobKind, JobParamsOf, JobResult, StrategyPlanCompliance } from '../domain/jobs'
+import type { DiscoveryPass, JobKind, JobParamsOf, JobResult, StrategyPlanCompliance } from '../domain/jobs'
+import { utcDateKey } from '../domain/time'
 import { nextCycleStep, type CycleStop, type DiscoveryUnavailable, type LastRound, type ReachableSnapshot } from '../domain/cycle-plan'
 import { resolveDailyTarget, runnableNewProspects, shortfallReason } from '../domain/daily-target'
 import { loadDailyNewProspects, loadPlanPace } from '../services/daily-target'
@@ -81,10 +82,10 @@ export async function runDailyCycle(ctx: StageCtx, params: JobParamsOf<'daily_cy
   }))
 
   await learn(ctx, log)
-  const planCompliance = await act(ctx, params, log)
+  const { planCompliance, passes } = await act(ctx, params, log)
   await report(ctx, log)
 
-  return { kind: 'daily_cycle', summary: log.stages.map((s) => `${s.kind}: ${s.summary}`).join(' | '), planCompliance }
+  return { kind: 'daily_cycle', summary: log.stages.map((s) => `${s.kind}: ${s.summary}`).join(' | '), planCompliance, passes }
 }
 
 // The tick decides first, so evaluate reads today's decision and fills a slot
@@ -104,9 +105,10 @@ async function learn(ctx: StageCtx, { stage, decide }: CycleLog): Promise<void> 
   await decide(`answering replies: ${await advisory(() => answeringReviewStage(ctx))}`)
 }
 
-async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, decide }: CycleLog): Promise<StrategyPlanCompliance[]> {
+async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, decide }: CycleLog): Promise<{ planCompliance: StrategyPlanCompliance[]; passes: DiscoveryPass[] }> {
   const { tenantId, projectId } = ctx.job
   const planCompliance: StrategyPlanCompliance[] = []
+  const passes: DiscoveryPass[] = []
   const hasStrategies = await ctx.step.do('strategies', STEP_RETRY, () =>
     tenantTx(ctx, async (db) => (await getActiveStrategySlugs(db, projectId)).length > 0),
   )
@@ -143,7 +145,6 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
     let lastSnap = before
     // A prospect one round tried and failed on must not crowd out what a later pass found.
     const attempted: number[] = []
-    let passes = 0
     let stop: CycleStop
     for (let round = 1; ; round++) {
       // Read afresh each round: a project sharing these mailboxes may have spent them.
@@ -158,7 +159,7 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
             }),
           )
         : 'no_strategies'
-      const step = nextCycleStep({ want: runnable.count - reached, deliverable: snap.deliverable, mailboxLeft: snap.sends ? snap.mailboxRemaining : null, last, discovery, passes })
+      const step = nextCycleStep({ want: runnable.count - reached, deliverable: snap.deliverable, mailboxLeft: snap.sends ? snap.mailboxRemaining : null, last, discovery, passes: passes.length })
       if (step.kind === 'stop') {
         stop = step.stop
         break
@@ -171,14 +172,15 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
         last = { kind: 'draft', produced, failed: drafted.failed }
         continue
       }
-      passes++
-      await decide(`${snap.deliverable} reachable, ${step.count} still wanted${snap.needsHands > 0 ? ` (${snap.needsHands} more need a browser)` : ''} → discovery pass ${passes}`)
+      const pass = passes.length + 1
+      await decide(`${snap.deliverable} reachable, ${step.count} still wanted${snap.needsHands > 0 ? ` (${snap.needsHands} more need a browser)` : ''} → discovery pass ${pass}`)
       // The day counts first touches the hosted agent can make, which a
       // registered prospect may not be (one reached by form only, when the
       // agent sends): a pass registers all it finds.
-      const found = await discoverStage(ctx, {}, null, `discover:${passes}`)
+      const found = await discoverStage(ctx, {}, null, `discover:${pass}`)
       await stage('discover', found.summary)
       planCompliance.push(...found.planCompliance)
+      passes.push({ on: utcDateKey(new Date(ctx.job.createdAt)), returned: found.found, fresh: found.fresh, relisted: found.relisted, registered: found.registered, withEmail: found.withEmail })
       last = { kind: 'discover', deliverableBefore: snap.deliverable }
     }
     const short = shortfallReason({ target: daily.target, runnable, reached, stop })
@@ -194,7 +196,7 @@ async function act(ctx: StageCtx, params: JobParamsOf<'daily_cycle'>, { stage, d
     const reapproached = await draftStage(ctx, { kind: 'draft', count: mailboxLeft }, 'draft:recycle', 'recycle')
     if (tried(reapproached) > 0 || reapproached.needsHands > 0) await stage('draft', `Re-approaches: ${reapproached.summary}`)
   }
-  return planCompliance
+  return { planCompliance, passes }
 }
 
 async function report(ctx: StageCtx, log: CycleLog): Promise<void> {

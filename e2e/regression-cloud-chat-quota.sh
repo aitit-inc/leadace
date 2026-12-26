@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cloud-edition regression: the hosted chat's plan allowance (MAIN_CHAT_LIMITS
 # in services/plan-limits.ts, spent by services/chat/threads.ts postMessage and
-# by each scheduled run in api/schedule-runner.ts).
+# by each scheduled run in api/thread-runner.ts).
 #
 # Free allows 60 messages over the tenant lifetime. The count lives in
 # chat_rate_windows (scope main_chat_allowance), so the suite seeds it at 58:

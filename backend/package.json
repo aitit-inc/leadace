@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260815.1",
-    "@hono/zod-validator": "^0.8.0",
+    "@hono/zod-validator": "^0.9.2",
     "@types/node": "^24.13.5",
     "drizzle-kit": "^0.31.10",
     "drizzle-zod": "^0.8.3",

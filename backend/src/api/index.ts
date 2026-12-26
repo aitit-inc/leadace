@@ -191,7 +191,7 @@ const handler = {
 
     if (controller.cron === REPLY_INGEST_CRON) {
       ctx.waitUntil(
-        runDueSchedules(db, env, ctx, dispatch, new Date(controller.scheduledTime))
+        runDueSchedules(db, env, ctx, new Date(controller.scheduledTime))
           .then((s) => {
             console.log(`[scheduled] schedules due=${s.due} ran=${s.ran} skipped=${s.skipped} failed=${s.failed}`)
           })

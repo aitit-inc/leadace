@@ -128,7 +128,7 @@ at most one unit: one paid call or one prospect.
   (`domain/project-settings.ts`): the chat sets them behind its approval
   card, MCP and unattended runs are refused.
 - Chat turns run in `api/thread-runner.ts`, one Durable Object per thread: it
-  takes a turn whenever the thread holds something unanswered or an approval
-  comes in, one at a time. Its routes run outside `rlsMiddleware` so a
+  takes a turn whenever the thread holds something unanswered, an approval
+  comes in or a schedule runs, one at a time. Its routes run outside `rlsMiddleware` so a
   message commits before the runner is woken; the agent's tool calls re-enter
   the app through the injected dispatch and the normal auth and RLS stack.

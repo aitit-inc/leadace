@@ -351,6 +351,11 @@ async function* holdPending(deps: ChatTurnDeps, threadId: string, pending: Pendi
   yield { type: 'done' }
 }
 
+export function modelFailure(e: unknown): ChatEvent {
+  if (!(e instanceof LlmError)) throw e
+  return { type: 'error', message: `The model is unavailable right now (${e.message}). Try again in a moment.` }
+}
+
 export async function* runChatTurn(deps: ChatTurnDeps, threadId: string, input: ChatTurnInput): AsyncGenerator<ChatEvent> {
   const thread = await deps.run((db) => getThread(db, deps.tenantId, threadId))
   if (!thread.ok) {
@@ -443,11 +448,7 @@ export async function* runChatTurn(deps: ChatTurnDeps, threadId: string, input: 
         }
       }
     } catch (e) {
-      if (!(e instanceof LlmError)) console.error('[chat] turn failed', e)
-      yield {
-        type: 'error',
-        message: e instanceof LlmError ? `The model is unavailable right now (${e.message}). Try again in a moment.` : 'Unexpected error.',
-      }
+      yield modelFailure(e)
       return
     }
 

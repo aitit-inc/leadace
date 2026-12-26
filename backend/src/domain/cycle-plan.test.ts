@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countReached, JUDGE_WAVE, judgeOrder, MAX_DISCOVERY_PASSES, nextCycleStep, nextDiscoverPass, nextJudgeWave } from './cycle-plan'
+import { countReached, discoveryYield, JUDGE_WAVE, judgeOrder, MAX_DISCOVERY_PASSES, nextCycleStep, nextDiscoverPass, nextJudgeWave } from './cycle-plan'
 
 const base = { want: 20, deliverable: 0, mailboxLeft: null, last: null, discovery: null, passes: 0 } as const
 
@@ -103,5 +103,26 @@ describe('countReached', () => {
   })
   it('is never filled when no count is asked for', () => {
     expect(countReached(null, 500)).toBe(false)
+  })
+})
+
+describe('discoveryYield', () => {
+  const pass = (returned: number, fresh: number, registered: number, relisted = 0) => ({ on: '2026-12-16', returned, fresh, relisted, registered, withEmail: registered })
+
+  it('is null before any pass', () => {
+    expect(discoveryYield([])).toBeNull()
+  })
+
+  it('counts dry passes since the last that registered', () => {
+    expect(discoveryYield([pass(9, 4, 0), pass(12, 6, 2), pass(5, 0, 0), pass(0, 0, 0)])?.dryStreak).toBe(2)
+    expect(discoveryYield([pass(3, 1, 0), pass(0, 0, 0)])?.dryStreak).toBe(2)
+    expect(discoveryYield([pass(0, 0, 0), pass(8, 3, 1)])).toEqual({ dryStreak: 0, latest: 'registered' })
+  })
+
+  it('tells why the latest pass ran dry', () => {
+    expect(discoveryYield([pass(0, 0, 0)])?.latest).toBe('none_returned')
+    expect(discoveryYield([pass(14, 0, 0)])?.latest).toBe('all_known')
+    expect(discoveryYield([pass(14, 2, 0, 2)])?.latest).toBe('all_known')
+    expect(discoveryYield([pass(14, 3, 0)])?.latest).toBe('judged_out')
   })
 })

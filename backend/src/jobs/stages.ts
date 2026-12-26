@@ -120,6 +120,7 @@ export async function discoverStage(
   return {
     ...discovered.result,
     registered: enriched.registered,
+    withEmail: enriched.withEmail,
     summary: `${discovered.result.summary} ${enriched.summary}`,
   }
 }
@@ -151,7 +152,9 @@ export async function discoverJob(ctx: StageCtx, params: JobParamsOf<'discover'>
       summary: `${total.summary} Next pass: ${more.summary}`,
       found: total.found + more.found,
       fresh: total.fresh + more.fresh,
+      relisted: total.relisted + more.relisted,
       registered: total.registered + more.registered,
+      withEmail: total.withEmail + more.withEmail,
       skipped: total.skipped + more.skipped,
       planCompliance: [...total.planCompliance, ...more.planCompliance],
     }

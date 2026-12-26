@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ResponseInputItem } from 'openai/resources/responses/responses'
-import { contextOf, inReadingOrder, termsChanged, toItems } from './agent'
+import { LlmError } from '../llm'
+import { contextOf, inReadingOrder, modelFailure, termsChanged, toItems } from './agent'
 import type { MessageView } from './threads'
 
 let nextId = 1
@@ -150,5 +151,15 @@ describe('termsChanged', () => {
   })
   it('does not re-ask because a number moved', () => {
     expect(termsChanged(card, { ...card, facts: [{ label: 'Outreach quota', value: '86 of 100 left this month' }] })).toBe(false)
+  })
+})
+
+describe('modelFailure', () => {
+  it('tells the person the model is unavailable', () => {
+    expect(modelFailure(new LlmError('rate limited', 429))).toEqual({ type: 'error', message: 'The model is unavailable right now (rate limited). Try again in a moment.' })
+  })
+  it('rethrows a bug, so it reaches the runner and Sentry', () => {
+    const bug = new TypeError('x is undefined')
+    expect(() => modelFailure(bug)).toThrow(bug)
   })
 })

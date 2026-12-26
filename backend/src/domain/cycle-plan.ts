@@ -1,3 +1,5 @@
+import type { DiscoveryPass } from './jobs'
+
 // Why a prospect is reachable: a first touch, a day-scale follow-up, or a
 // months-scale re-approach.
 export type ReachArm = 'first' | 'followup' | 'recycle'
@@ -75,6 +77,22 @@ export function nextDiscoverPass(s: { wanted: number; registeredByPass: number[]
   const dryPasses = s.registeredByPass.length - 1 - lastHit
   if (left <= 0 || s.paused || dryPasses >= DRY_PASSES || s.registeredByPass.length >= MAX_DISCOVERY_PASSES) return null
   return { count: left }
+}
+
+// Where the latest pass ran dry, from what it counted (#1239): nothing came
+// up, all that came up is held already, or what came up was judged out.
+export type PassYield = 'registered' | 'none_returned' | 'all_known' | 'judged_out'
+
+// `passes` in the order they ran.
+export function discoveryYield(passes: DiscoveryPass[]): { dryStreak: number; latest: PassYield } | null {
+  const latest = passes.at(-1)
+  if (latest === undefined) return null
+  const dryStreak = passes.length - 1 - passes.findLastIndex((p) => p.registered > 0)
+  const state: PassYield = latest.registered > 0 ? 'registered'
+    : latest.returned === 0 ? 'none_returned'
+      : latest.fresh === latest.relisted ? 'all_known'
+        : 'judged_out'
+  return { dryStreak, latest: state }
 }
 
 // Workers holds six connections waiting on a response (a seventh queues), and

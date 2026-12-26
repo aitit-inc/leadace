@@ -147,16 +147,22 @@ export type JobProgress = {
 //             comparable with registrations
 export type StrategyPlanCompliance = { slug: string; returned: number; fresh: number }
 
+// One discovery pass over the whole project, untagged candidates included.
+//   on          the cycle's UTC day
+//   relisted    of `fresh`, organizations the project held already, sent to a re-judge
+//   withEmail   registered with an address no notice forbids, before its check
+export type DiscoveryPass = { on: string; returned: number; fresh: number; relisted: number; registered: number; withEmail: number }
+
 // Per-kind outcome. `summary` is the one line a person (or the chat agent)
 // reads; the structured fields let the UI and the daily cycle branch.
 export type JobResult =
-  | { kind: 'discover'; summary: string; found: number; fresh: number; registered: number; skipped: number; planCompliance: StrategyPlanCompliance[] }
+  | { kind: 'discover'; summary: string; found: number; fresh: number; relisted: number; registered: number; withEmail: number; skipped: number; planCompliance: StrategyPlanCompliance[] }
   | { kind: 'enrich'; summary: string; registered: number; skipped: number; withEmail: number }
   | { kind: 'draft'; summary: string; drafted: number; sent: number; skipped: number; failed: number; needsHands: number; variantIds: string[] }
   | { kind: 'send'; summary: string; sent: number; failed: number }
   | { kind: 'evaluate'; summary: string; report: string; wrote: string[] }
   | { kind: 'journal'; summary: string; saved: boolean }
-  | { kind: 'daily_cycle'; summary: string; planCompliance: StrategyPlanCompliance[] }
+  | { kind: 'daily_cycle'; summary: string; planCompliance: StrategyPlanCompliance[]; passes: DiscoveryPass[] }
 
 type ProspectOutcome =
   | { outcome: 'registered'; prospectId: number }

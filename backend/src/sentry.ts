@@ -5,8 +5,10 @@ import type { ErrorEvent } from '@sentry/cloudflare'
 // (/unsubscribe/:token — an HMAC that authorizes a DNC flip; /inquiry/:shortId;
 // /sessions/:id), and OAuth artifacts (code, state, code_challenge) ride in
 // query strings. Sentry attaches the request URL to events, so scrub it before
-// anything leaves. sendDefaultPii is also pinned false so headers / cookies /
-// body / IP are never attached in the first place.
+// anything leaves. Even with sendDefaultPii false the SDK attaches the request
+// headers, which carry the session JWT (Authorization, and the chat
+// WebSocket's Sec-WebSocket-Protocol), and a text or JSON request body, so
+// headers, cookies and body are dropped too.
 function redactPathTokens(path: string): string {
   return path
     .replace(/(\/unsubscribe\/)[^/?]+/, '$1[redacted]')
@@ -44,7 +46,8 @@ export function sentryOptions(
       if (event.request?.url) event.request.url = scrubUrl(event.request.url)
       if (event.request) {
         delete event.request.query_string
-        // Unpopulated by the current SDK; dropped fail-closed.
+        delete event.request.headers
+        delete event.request.cookies
         delete event.request.data
       }
       return event

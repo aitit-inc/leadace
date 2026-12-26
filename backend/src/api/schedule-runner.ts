@@ -2,24 +2,19 @@
 // one unattended agent turn.
 //
 // The turn is short — it reads, it starts jobs, it reports — and the work it
-// starts is durable on its own (a job is a Workflow instance), so the run
-// lives inside the cron invocation instead of needing durability of its own.
+// starts is durable on its own (a job is a Workflow instance), so the cron
+// waits on the turn instead of the run needing durability of its own.
 // That holds while the schedules due in one hour stay in the dozens; past
 // that the turn moves onto the Workflow the jobs already use.
 import * as Sentry from '@sentry/cloudflare'
 import type { Db } from '../db/connection'
 import { withTenantConnection, type TenantRun } from '../db/rls'
-import { parseEdition } from '../domain/edition'
 import { runKey } from '../domain/schedules'
-import { takeMainChatMessage } from '../services/chat-rate-limit'
+import type { ScheduledOutcome } from '../domain/thread-turns'
 import { kickAutoTopUp } from '../services/credits'
-import { runChatTurn } from '../services/chat/agent'
-import { withPaidCallScope } from '../services/paid-calls'
-import { unattendedTools } from '../services/chat/unattended'
-import { createThread, postInstruction, titleFromMessage } from '../services/chat/threads'
+import { createThread, titleFromMessage } from '../services/chat/threads'
 import { notify, notifyCtxOf } from '../services/notifications'
 import { projectLink } from '../domain/notifications'
-import { ok } from '../services/result'
 import {
   attachScheduleThread,
   claimScheduleRun,
@@ -27,7 +22,6 @@ import {
   recordScheduleOutcome,
   type DueSchedule,
 } from '../services/schedules'
-import { buildToolExecutor, type InternalDispatch } from './tool-executor'
 import type { Env } from './types'
 
 // Turns are network-bound and the cron invocation is not unlimited; a few at a
@@ -36,48 +30,31 @@ const CONCURRENCY = 5
 
 type ScheduleRunSummary = { due: number; ran: number; failed: number; skipped: number }
 
-async function runOne(env: Env, ctx: ExecutionContext, dispatch: InternalDispatch, schedule: DueSchedule): Promise<string | null> {
-  const run = <T>(fn: (db: Db) => Promise<T>) => withTenantConnection(env.DATABASE_URL, schedule.tenantId, fn)
-  // A run spends one of the plan's chat messages, as a person's message does,
-  // in the transaction that posts it: a run that fails to post pays nothing.
+// The turn itself runs in the thread's runner, so it never overlaps another
+// turn on that thread and the person can watch it and stop it there.
+async function runOne(env: Env, ctx: ExecutionContext, schedule: DueSchedule): Promise<ScheduledOutcome> {
   // One thread per schedule: the person reads every run of it in one place,
   // and the job notices come back there.
-  const posted = await run(async (db) => {
-    const allowance = await takeMainChatMessage(db, schedule.tenantId, parseEdition(env.LEADACE_EDITION))
-    if (!allowance.ok) return allowance
-    let threadId = schedule.threadId
-    if (!threadId) {
+  const threadId =
+    schedule.threadId ??
+    (await withTenantConnection(env.DATABASE_URL, schedule.tenantId, async (db) => {
       const created = await createThread(db, schedule.tenantId, {
         projectId: schedule.projectId,
         title: `Scheduled: ${titleFromMessage(schedule.prompt)}`,
       })
       if (!created.ok) throw new Error(`thread create failed: ${created.error}`)
       await attachScheduleThread(db, schedule.tenantId, schedule.id, created.value.id)
-      threadId = created.value.id
-    }
-    const instruction = await postInstruction(db, schedule.tenantId, threadId, schedule.prompt)
-    return ok({ threadId, instruction })
-  })
-  if (!posted.ok) return `${posted.error}${typeof posted.detail === 'string' ? ` — ${posted.detail}` : ''}`
-  const { threadId, instruction } = posted.value
-  ctx.waitUntil(kickAutoTopUp(env, schedule.tenantId))
-  const deps = {
-    run,
-    signal: new AbortController().signal,
-    tenantId: schedule.tenantId,
-    // The run acts as the person who registered the schedule.
-    userId: schedule.userId,
-    env,
-    tools: unattendedTools(buildToolExecutor(env, ctx, dispatch, { origin: 'cron', userId: schedule.userId }), schedule.projectId),
+      return created.value.id
+    }))
+  try {
+    return await env.THREADS.getByName(threadId).runScheduled(
+      { tenantId: schedule.tenantId, threadId },
+      { userId: schedule.userId, projectId: schedule.projectId, prompt: schedule.prompt },
+    )
+  } finally {
+    // A run that threw after the turn began has already paid for its message.
+    ctx.waitUntil(kickAutoTopUp(env, schedule.tenantId))
   }
-
-  let failure: string | null = null
-  await withPaidCallScope({ databaseUrl: env.DATABASE_URL, tenantId: schedule.tenantId, threadId, personWaits: false }, async () => {
-    for await (const event of runChatTurn(deps, threadId, { kind: 'instruction', message: instruction })) {
-      if (event.type === 'error') failure = event.message
-    }
-  })
-  return failure
 }
 
 async function recordOutcome(env: Env, schedule: DueSchedule, failure: string | null): Promise<void> {
@@ -103,7 +80,6 @@ export async function runDueSchedules(
   db: Db,
   env: Env,
   ctx: ExecutionContext,
-  dispatch: InternalDispatch,
   now: Date,
 ): Promise<ScheduleRunSummary> {
   const due = await listDueSchedules(db, now)
@@ -121,8 +97,11 @@ export async function runDueSchedules(
       }
       let failure: string | null
       try {
-        failure = await runOne(env, ctx, dispatch, claimed)
+        const outcome = await runOne(env, ctx, claimed)
         summary.ran++
+        // A run the person stopped leaves the failure count and the last error as they were.
+        if (outcome.kind === 'stopped') continue
+        failure = outcome.kind === 'failed' ? outcome.reason : null
       } catch (e) {
         summary.failed++
         console.error(`[schedules] run failed schedule=${schedule.id}`, e)
