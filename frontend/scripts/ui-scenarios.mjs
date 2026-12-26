@@ -153,8 +153,8 @@ async function destroyPersona(persona) {
       fetch(`${persona.apiUrl}/api${path}`, { method: 'POST', headers: { Authorization: `Bearer ${access_token}` }, signal });
     for (const id of activeJobs(persona)) await post(`/jobs/${id}/cancel`).catch(() => {});
     for (const id of psql(`SELECT id FROM chat_threads WHERE tenant_id = ${q(persona.tenantId)};`).split('\n').filter(Boolean)) {
-      // A turn that never returns keeps Stop waiting (#964), after it has
-      // already told the turn to stop.
+      // Stop lets go of a turn that never returns within about 10 s; the
+      // timeout guards the rest.
       const res = await post(`/chat/threads/${id}/stop`, AbortSignal.timeout(15_000)).catch((e) => {
         if (e.name !== 'TimeoutError') throw e;
       });

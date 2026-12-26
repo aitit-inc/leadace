@@ -96,6 +96,11 @@ const DECLINED: ToolResult = { ok: false, text: 'The person declined this call.'
 
 const INTERRUPTED: ToolResult = { ok: false, text: 'This call was interrupted before it produced a result.' }
 
+// A call the thread holds no answer for: its turn ended before recording one
+// (Stop let the turn go, the object was reset), or it never ran. A write may
+// have done what it was asked.
+const NO_RESULT: ToolResult = { ok: false, text: 'No result was recorded for this call: it may or may not have run. Check before repeating it.' }
+
 // A call that never returns would hold the turn, and Stop, for good. The
 // slowest call that returns, find_competitors, takes at most 180 s.
 const CALL_DEADLINE_MS = 300_000
@@ -126,7 +131,7 @@ export function toItems(messages: MessageView[], after: number | null = null, no
     const openIds = new Set(open.map((c) => c.id))
     const matched = answered.filter((p) => openIds.has(p.functionResponse.id)).map((p) => p.functionResponse)
     const ids = new Set(matched.map((r) => r.id))
-    const missing = open.filter((c) => !ids.has(c.id)).map((c) => toolResponse(c, INTERRUPTED))
+    const missing = open.filter((c) => !ids.has(c.id)).map((c) => toolResponse(c, NO_RESULT))
     items.push(...[...matched, ...missing].map(outputItem), ...deferred.splice(0))
     open = []
   }

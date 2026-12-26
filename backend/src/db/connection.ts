@@ -5,8 +5,11 @@ import * as schema from './schema'
 export type Db = ReturnType<typeof createDb>
 
 function connect(databaseUrl: string) {
-  // prepare: false is required for transaction poolers (Supabase Supavisor)
-  return postgres(databaseUrl, { prepare: false })
+  // Supavisor's transaction mode requires prepare: false and, before 2.10,
+  // never answers queries pipelined outside a transaction. fetch_types would
+  // open a second connection while the transaction that read an enum holds the
+  // first, and a full pool then stalls.
+  return postgres(databaseUrl, { prepare: false, max_pipeline: 1, fetch_types: false })
 }
 
 export function createDb(databaseUrl: string): ReturnType<typeof drizzle<typeof schema>> {

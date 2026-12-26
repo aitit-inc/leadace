@@ -38,7 +38,7 @@ function clientOf(call: OpenAICall): OpenAI {
   return new OpenAI({ apiKey: call.apiKey, maxRetries: 0 })
 }
 
-function toLlmError(e: unknown, call: OpenAICall, tier: Tier, timeoutMs: number, deadline: AbortSignal, elapsedMs: number): LlmError {
+export function toLlmError(e: unknown, call: OpenAICall, tier: Tier, timeoutMs: number, deadline: AbortSignal, elapsedMs: number): LlmError {
   if (deadline.aborted || e instanceof OpenAI.APIConnectionTimeoutError) {
     console.error('OpenAI request timed out', { op: call.op, tier, timeoutMs, elapsedMs })
     return new LlmError(`upstream LLM request timed out after ${timeoutMs}ms`, 504, true)
@@ -53,11 +53,6 @@ function toLlmError(e: unknown, call: OpenAICall, tier: Tier, timeoutMs: number,
   if (e instanceof OpenAI.APIConnectionError) {
     console.error('OpenAI request failed', { op: call.op, tier, elapsedMs, detail: e.message })
     return new LlmError('upstream LLM request failed', 502)
-  }
-  // With an API key the SDK rethrows a failed body read as it came from fetch.
-  if (e instanceof TypeError) {
-    console.error('OpenAI response body failed', { op: call.op, tier, elapsedMs, detail: e.message })
-    return new LlmError('upstream LLM request failed', 502, true)
   }
   throw e
 }

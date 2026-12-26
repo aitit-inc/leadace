@@ -29,10 +29,10 @@ describe('toItems', () => {
     expect(outputOf(items, 'c1')).toEqual({ result: 'ok' })
   })
 
-  it('answers a call the turn never completed with an error output', () => {
+  it('answers a call the turn never completed with an error output that says it may have run', () => {
     const items = toItems([msg({ role: 'model', parts: [call('c1'), call('c2')] }), msg({ role: 'user', parts: [{ text: 'still there?' }] })])
     expect(items.map(shape)).toEqual(['call c1', 'call c2', 'output c1', 'output c2', 'user'])
-    expect(outputOf(items, 'c1')).toHaveProperty('error')
+    expect(String(outputOf(items, 'c1')?.error)).toContain('may or may not have run')
   })
 
   it('fills in only the calls a partial tool message left out', () => {

@@ -55,6 +55,7 @@ SUITES=(
   regression-tenant-isolation
   regression-caller-gates
   regression-read-only
+  regression-db-disconnect
   regression-schedules
 )
 

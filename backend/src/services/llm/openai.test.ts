@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import { describe, expect, it } from 'vitest'
-import { citationsOf, flexTimeoutFor, providerUnavailable, searchedPagesOf, withoutOpenAITag } from './openai'
+import { citationsOf, flexTimeoutFor, providerUnavailable, searchedPagesOf, toLlmError, withoutOpenAITag, type OpenAICall } from './openai'
 
 const cite = (url: string, start: number, end: number) => ({ type: 'url_citation' as const, url, title: '', start_index: start, end_index: end })
 
@@ -76,5 +76,14 @@ describe('flexTimeoutFor', () => {
   })
   it('skips flex for a route that never uses it', () => {
     expect(flexTimeoutFor({ flexTimeoutMs: null }, false)).toBeNull()
+  })
+})
+
+describe('toLlmError', () => {
+  const call: OpenAICall = { op: 'chat', apiKey: '', model: 'gpt-6-luna', timeoutMs: 60_000, flexTimeoutMs: null, maxOutputTokens: 1 }
+  const classify = (e: unknown) => toLlmError(e, call, 'default', 60_000, new AbortController().signal, 0)
+  it('rethrows a bug, so it never reads as the model failing', () => {
+    const bug = new TypeError('x is undefined')
+    expect(() => classify(bug)).toThrow(bug)
   })
 })

@@ -149,6 +149,9 @@ on, need no Claude session, and run fast:
   `/mcp/read` (or `scope=read`) reads the API and is refused every write (403),
   is listed the read tools only, and stays read-only across a refresh; the
   `/mcp/read` endpoint lists the read tools whatever the token.
+- `regression-db-disconnect.sh` — a DB connection cut in the middle of a query:
+  the request answers with an error instead of waiting forever, and writes
+  nothing.
 
 Run all of them in sequence with `./e2e/regression-all.sh`. See the sections
 below for what each asserts.

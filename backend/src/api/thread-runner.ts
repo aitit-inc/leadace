@@ -39,6 +39,30 @@ type RunnerEvent = ChatEvent | { type: 'state'; running: boolean; text: string }
 // alarm is an incoming event.
 const HEARTBEAT_MS = 30_000
 
+// How long Stop waits for the turn to end on its own, and then for the thread
+// to be marked read. Model calls and reads end at once on the signal
+// (#1341).
+const STOP_WAIT_MS = 5_000
+
+// One run of the loop. Stop lets go of a run that does not end in time: from
+// then on it reaches neither the database nor a viewer, and the loop state
+// belongs to the next run.
+class Generation {
+  readonly stop = new AbortController()
+  detached = false
+  // The run has ended on its own and is clearing up: Stop has nothing to let go.
+  ending = false
+  scheduled: Queued | null = null
+  // Resolves when the run is let go, for those waiting on it to end.
+  readonly letGo = Promise.withResolvers<void>()
+
+  assertHeld(): void {
+    if (this.detached) throw new Error('This run of the loop was let go by Stop')
+  }
+}
+
+const stopWait = () => new Promise<null>((resolve) => setTimeout(resolve, STOP_WAIT_MS, null))
+
 // A factory because a turn's tool calls re-enter the app through `dispatch`,
 // which lives with the app in api/index.ts.
 export function threadRunner(dispatch: InternalDispatch) {
@@ -56,7 +80,7 @@ export function threadRunner(dispatch: InternalDispatch) {
     private said = { turn: 0, text: '' }
     private confirms: Array<{ callId: string; approve: boolean }> = []
     private scheduled: Queued[] = []
-    private stop = new AbortController()
+    private gen = new Generation()
     private drained = Promise.resolve()
 
     async wake(ref: ThreadRef): Promise<void> {
@@ -68,8 +92,8 @@ export function threadRunner(dispatch: InternalDispatch) {
       // loop marked up with none running.
       if (this.running) return
       this.running = true
-      this.stop = new AbortController()
-      this.drained = this.drain(ref)
+      this.gen = new Generation()
+      this.drained = Promise.race([this.drain(ref, this.gen), this.gen.letGo.promise])
       // Holds the Sentry client of an alarm that started the loop open until
       // the loop ends.
       this.ctx.waitUntil(this.drained)
@@ -105,20 +129,33 @@ export function threadRunner(dispatch: InternalDispatch) {
       await this.wake(ref)
     }
 
-    // Resolves once the turn in flight has recorded what ran. What was waiting
-    // for an answer stops with it, read and not answered, unless an input came
-    // in after Stop and set the loop going again.
+    // Resolves once the turn in flight has recorded what ran, or was let go.
+    // What was waiting for an answer stops with it, read and not answered,
+    // unless an input came in after Stop and set the loop going again.
     async halt(ref: ThreadRef): Promise<void> {
       this.dirty = false
       this.confirms = []
       for (const s of this.scheduled.splice(0)) s.settle({ kind: 'stopped' })
-      this.stop.abort()
-      await this.drained
+      const gen = this.gen
+      gen.stop.abort()
+      const ended = await Promise.race([this.drained.then(() => true), stopWait()])
+      if (!ended && !gen.detached && !gen.ending) await this.detach(ref, gen)
       if (this.running) return
-      await withTenantConnection(this.env.DATABASE_URL, ref.tenantId, async (db) => {
+      let late = false
+      const marked = withTenantConnection(this.env.DATABASE_URL, ref.tenantId, async (db) => {
         const history = await listMessages(db, ref.tenantId, ref.threadId)
-        if (history.ok) await markRead(db, ref.tenantId, ref.threadId, history.value.messages)
-      })
+        // Read after Stop returned, the window may hold a message sent since.
+        if (history.ok && !late) await markRead(db, ref.tenantId, ref.threadId, history.value.messages)
+      }).catch((e: unknown) => console.error(`[thread-runner] thread=${ref.threadId} could not mark the stopped thread read`, e))
+      await Promise.race([marked, stopWait().then(() => (late = true))])
+    }
+
+    private async detach(ref: ThreadRef, gen: Generation): Promise<void> {
+      gen.detached = true
+      gen.scheduled?.settle({ kind: 'stopped' })
+      console.warn(`[thread-runner] thread=${ref.threadId} let go of a turn that did not end ${STOP_WAIT_MS / 1000}s after Stop`)
+      await this.finish(ref)
+      gen.letGo.resolve()
     }
 
     // A viewer's socket; the route has checked the thread is theirs. It
@@ -147,36 +184,55 @@ export function threadRunner(dispatch: InternalDispatch) {
       ws.close()
     }
 
-    private async drain(ref: ThreadRef): Promise<void> {
-      const run: ChatTurnDeps['run'] = (fn) => withTenantConnection(this.env.DATABASE_URL, ref.tenantId, fn)
+    private async drain(ref: ThreadRef, gen: Generation): Promise<void> {
+      // A call under way when the run is let go cannot be taken back; the run
+      // goes no further once it returns.
+      const run: ChatTurnDeps['run'] = async (fn) => {
+        gen.assertHeld()
+        const result = await withTenantConnection(this.env.DATABASE_URL, ref.tenantId, fn)
+        gen.assertHeld()
+        return result
+      }
       let input: NextInput<unknown, unknown>['kind'] = 'unread'
       try {
-        while (!this.stop.signal.aborted) {
+        while (!gen.stop.signal.aborted) {
           this.dirty = false
           const next = nextInput(this.confirms, this.scheduled)
           input = next.kind
           if (next.kind === 'confirm') {
             this.confirms.shift()
-            await this.turn(ref, run, { kind: 'confirm', ...next.item })
+            await this.turn(ref, run, gen, { kind: 'confirm', ...next.item })
           } else if (next.kind === 'scheduled') {
             this.scheduled.shift()
-            await this.scheduledTurn(ref, run, next.item)
-          } else if (await run((db) => hasUnanswered(db, ref.tenantId, ref.threadId))) await this.turn(ref, run, { kind: 'unread' })
+            await this.scheduledTurn(ref, run, gen, next.item)
+          } else if (await run((db) => hasUnanswered(db, ref.tenantId, ref.threadId))) await this.turn(ref, run, gen, { kind: 'unread' })
           else if (!this.dirty) break
         }
       } catch (e) {
-        console.error(`[thread-runner] thread=${ref.threadId} failed`, e)
-        // A scheduled run's failure goes back to its cron call, which reports it.
-        if (input !== 'scheduled') Sentry.captureException(e)
-        this.broadcast({ type: 'error', message: 'The turn failed part-way. Reload the thread to see what was saved.' })
-      } finally {
-        this.running = false
-        this.text = ''
-        await this.ctx.storage.deleteAlarm()
-        if (this.busy) {
-          this.busy = false
-          this.broadcast({ type: 'state', running: false, text: '' })
+        if (!gen.detached) {
+          console.error(`[thread-runner] thread=${ref.threadId} failed`, e)
+          // A scheduled run's failure goes back to its cron call, which reports it.
+          if (input !== 'scheduled') Sentry.captureException(e)
+          this.broadcast({ type: 'error', message: 'The turn failed part-way. Reload the thread to see what was saved.' })
         }
+      } finally {
+        if (!gen.detached) {
+          gen.ending = true
+          await this.finish(ref)
+        }
+      }
+      // Ends with its let-go, not before: `settle` waits on `drained` while
+      // `running` holds, and would spin until the let-go clears it.
+      if (gen.detached) await gen.letGo.promise
+    }
+
+    private async finish(ref: ThreadRef): Promise<void> {
+      this.running = false
+      this.text = ''
+      await this.ctx.storage.deleteAlarm()
+      if (this.busy) {
+        this.busy = false
+        this.broadcast({ type: 'state', running: false, text: '' })
       }
       // Stop ends what came before it, not an input that arrived after. A
       // failed turn leaves the scheduled runs behind it waiting on the loop.
@@ -186,7 +242,8 @@ export function threadRunner(dispatch: InternalDispatch) {
     // The run spends one of the plan's chat messages, as a person's message
     // does, in the transaction that posts it: a run that fails to post pays
     // nothing.
-    private async scheduledTurn(ref: ThreadRef, run: ChatTurnDeps['run'], s: Queued): Promise<void> {
+    private async scheduledTurn(ref: ThreadRef, run: ChatTurnDeps['run'], gen: Generation, s: Queued): Promise<void> {
+      gen.scheduled = s
       try {
         const posted = await run(async (db) => {
           const allowance = await takeMainChatMessage(db, ref.tenantId, parseEdition(this.env.LEADACE_EDITION))
@@ -198,15 +255,17 @@ export function threadRunner(dispatch: InternalDispatch) {
           return
         }
         this.broadcast({ type: 'message', message: posted.value })
-        const failure = await this.turn(ref, run, { kind: 'instruction', message: posted.value, by: s })
-        s.settle(scheduledOutcome(this.stop.signal.aborted, failure))
+        const failure = await this.turn(ref, run, gen, { kind: 'instruction', message: posted.value, by: s })
+        s.settle(scheduledOutcome(gen.stop.signal.aborted, failure))
       } catch (e) {
         s.fail(e)
         throw e
+      } finally {
+        gen.scheduled = null
       }
     }
 
-    private async turn(ref: ThreadRef, run: ChatTurnDeps['run'], input: RunnerInput): Promise<string | null> {
+    private async turn(ref: ThreadRef, run: ChatTurnDeps['run'], gen: Generation, input: RunnerInput): Promise<string | null> {
       const scheduled = input.kind === 'instruction' ? input.by : null
       this.busy = true
       this.text = ''
@@ -222,10 +281,11 @@ export function threadRunner(dispatch: InternalDispatch) {
       const tools = scheduled
         ? unattendedTools(buildToolExecutor(this.env, executionCtx, dispatch, { origin: 'cron', userId }), scheduled.projectId)
         : buildToolExecutor(this.env, executionCtx, dispatch, { origin: 'chat', userId })
-      const deps = { run, signal: this.stop.signal, tenantId: ref.tenantId, userId, env: this.env, tools }
+      const deps = { run, signal: gen.stop.signal, tenantId: ref.tenantId, userId, env: this.env, tools }
       let failure: string | null = null
       await withPaidCallScope({ databaseUrl: this.env.DATABASE_URL, tenantId: ref.tenantId, threadId: ref.threadId, personWaits: !scheduled }, async () => {
         for await (const event of runChatTurn(deps, ref.threadId, input)) {
+          gen.assertHeld()
           if (event.type === 'text_delta') this.text += event.text
           else if (event.type === 'message') {
             this.said = recordSaid(this.said, turn, !scheduled, this.text)

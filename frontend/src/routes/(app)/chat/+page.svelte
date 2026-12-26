@@ -476,8 +476,8 @@
     }
   }
 
-  // Resolves once the stopped turn has recorded what ran, so Send is never
-  // ahead of it.
+  // Resolves once the stopped turn has recorded what ran, or has been let go
+  // when it did not end within seconds, so Send is never ahead of it.
   async function stop() {
     const id = threadId;
     if (!id || stopping) return;
